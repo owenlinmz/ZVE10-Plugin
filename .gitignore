@@ -26,3 +26,5 @@ backups/
 Thumbs.db
 .vscode/
 .idea/
+
+.workbuddy/
