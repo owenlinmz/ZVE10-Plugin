@@ -148,7 +148,9 @@ uv run python tools/probe_zve10_runtime.py --enable-coldboot
 
 > 说明：脚本会自动备份原厂 `/setting/kemco.txt` 至 `backups/kemco/kemco.txt.orig`，仅单字节将 `warm.mode=2` 改为 `warm.mode=0` 并执行 SHA-256 回读核对。
 >
-> **备选方式（不改 `kemco.txt` 保持原厂暖启动）**：若用户不希望修改 `/setting/kemco.txt`，可在启用预载后通过单次快照失效穿透一次冷启：`echo 1 > /sys/power/image_drop`，随后断电拔电池 5 秒再开机。首次冷启加载 `im.elf` 后，后续正常关机会将已注入插件的 `im.elf` 写入新 WBI 快照继续生效。
+> **备选方式（不改 `kemco.txt` 保持原厂暖启动）**：若用户不希望修改 `/setting/kemco.txt`，可在启用预载后通过单次快照失效穿透一次冷启：`echo 1 > /sys/power/image_drop`，随后用电源开关正常关机、等指示灯熄灭后再等 15 秒，取出电池 10 秒装回再开机。首次冷启加载 `im.elf` 后，后续正常关机会将已注入插件的 `im.elf` 写入新 WBI 快照继续生效。
+>
+> **判据（2.03 实机验证）**：`/proc/ssboot/state` 为 `snapshot` 时，仅修改 `kemco.txt`、执行软重启，或开机状态下直接拔电池，都**不会触发真正冷启**——机身仍恢复 WBI 内存快照，`im.elf` 的 PID 不变，`bootin.elf` 与 `preload` 均不执行。必须让 `image_drop` 请求在正常关机时已存在，再断电冷启，`ssboot` 才会变为 `idle`；此时 `warm.mode=2` 也能正常加载插件，不必修改 `kemco.txt`。
 
 ### Step 5：重启相机并等待重连，拉取运行日志验证
 
