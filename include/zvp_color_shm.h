@@ -33,6 +33,8 @@ extern "C" {
 #define ZVP_COLOR_LIVE_HOOK_CNT     11U
 #define ZVP_COLOR_EC_DIR_CNT        72U
 #define ZVP_COLOR_MAT_CACHE_CNT     4U
+#define ZVP_COLOR_MAT_CACHE_EXT_CNT 12U
+#define ZVP_COLOR_MAT_CACHE_TOTAL_CNT (ZVP_COLOR_MAT_CACHE_CNT + ZVP_COLOR_MAT_CACHE_EXT_CNT)
 #define ZVP_COLOR_DIAG_EVENTS_MAX   64U
 
 /* 固件已确认 VTable / 目录基址 */
@@ -106,7 +108,7 @@ typedef struct zvp_color_bank {
     uint8_t lut_blend_y;    /* 默认 0x20 (32 = 100%) */
     uint8_t lut_blend_c;    /* 默认 0x20 (32 = 100%) */
     uint8_t lut_mode_flag;  /* 默认 1 */
-    uint8_t reserved0;
+    uint8_t lut_bypass_hi;  /* +0x10 硬件 LUT_BYPASS_HI 控制字 */
 
     uint32_t lut3d_hw[405]; /* 已按 0x63ED54FE 预置换 */
 
@@ -202,6 +204,31 @@ typedef struct zvp_color_shm {
     volatile int16_t  sampled_dyn_coef[8];
     volatile uint32_t dyn_chroma_writes;
     volatile uint32_t dyn_chroma_fallback;
+
+    /* 矩阵防连乘缓存扩展槽与全相联 LRU 状态（置于既有结构尾部，保持前 7620B 偏移不变） */
+    zvp_color_mat_cache_t mat_cache_ext[ZVP_COLOR_MAT_CACHE_EXT_CNT];
+    volatile uint32_t     mat_cache_lru[ZVP_COLOR_MAT_CACHE_TOTAL_CNT];
+    volatile uint32_t     mat_cache_clock;
+
+    /* 每个 coord_out 实例独立的 3D LUT 刷新计数与 BYPASS 干净还原快照 */
+    volatile uint32_t     coord_lut_gen[ZVP_COLOR_MAT_CACHE_TOTAL_CNT];
+    volatile uint32_t     coord_stock_lut_ptr[ZVP_COLOR_MAT_CACHE_TOTAL_CNT];
+    volatile uint8_t      coord_lut_refresh[ZVP_COLOR_MAT_CACHE_TOTAL_CNT];
+    volatile uint8_t      coord_lut_dirty[ZVP_COLOR_MAT_CACHE_TOTAL_CNT];
+    volatile uint8_t      coord_stock_lut_bytes[ZVP_COLOR_MAT_CACHE_TOTAL_CNT][5]; /* en, by, bc, mf, bh */
+    volatile uint8_t      coord_lut_pad[ZVP_COLOR_MAT_CACHE_TOTAL_CNT];
+
+    /* 每个 coord_out 实例独立的 coef8 脏标记与原厂还原快照（防条件跳过帧残留） */
+    volatile int16_t      coord_stock_coef8[ZVP_COLOR_MAT_CACHE_TOTAL_CNT][8];
+    volatile int16_t      coord_post_coef8[ZVP_COLOR_MAT_CACHE_TOTAL_CNT][8];
+    volatile uint8_t      coord_coef_dirty[ZVP_COLOR_MAT_CACHE_TOTAL_CNT];
+
+    /* Issue #80: BIONZ X 硬件 3D LUT SRAM 全局脏标记与安全冲洗状态 */
+    volatile uint32_t     hw_lut3d_dirty;        /* 0=SRAM干净, 1=曾触发插件 3D LUT DMA 写入 */
+    volatile uint32_t     hw_lut3d_flush_left;   /* BYPASS/非LUT3D 使用零偏移恒等表冲洗 SRAM 的剩余帧数 */
+    volatile uint32_t     hw_lut3d_stock_nudges; /* 当前脏周期内安全尝试唤醒原厂重算 LUT 的次数 */
+    volatile uint32_t     hw_lut3d_bypass_tries; /* 进入 BYPASS 后尚未观测到原厂真实 DMA 的帧数 */
+    uint32_t              zero_lut3d_hw[405]; /* 405×4B 全零恒等 3D LUT */
 } zvp_color_shm_t;
 
 /* LIRO Hook 二进制固定头部（位于 0x64724000） */
@@ -221,6 +248,7 @@ _Static_assert(sizeof(zvp_ec_gamma_rec_t) == 436U, "zvp_ec_gamma_rec_t 必须严
 _Static_assert(sizeof(zvp_color_bank_t) == 2640U, "zvp_color_bank_t 必须保持 2640 字节兼容布局");
 _Static_assert(sizeof(zvp_color_mat_cache_t) == 44U, "zvp_color_mat_cache_t 必须严格为 44 字节");
 _Static_assert(sizeof(zvp_color_diag_event_t) == 24U, "zvp_color_diag_event_t 必须严格为 24 字节");
+_Static_assert(__builtin_offsetof(zvp_color_shm_t, dyn_chroma_fallback) == 7616U, "前 7620B 既有 SHM 偏移必须保持不变");
 _Static_assert(sizeof(zvp_color_shm_t) <= ZVP_COLOR_SHM_SIZE, "zvp_color_shm_t 超出 16 KiB SHM 预算");
 _Static_assert((sizeof(zvp_color_header_t) % 4U) == 0U, "zvp_color_header_t 必须 4 字节对齐");
 #endif

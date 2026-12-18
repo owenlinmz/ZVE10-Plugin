@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>ZV-E10 拨轮模拟器</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <main>
+    <header class="header">
+      <div>
+        <p class="eyebrow">ZV-E10 <span>／</span> 第一代</p>
+        <h1>拨轮模拟器</h1>
+      </div>
+      <div class="capture-controls">
+        <span class="tag">宿主模拟</span>
+        <button id="record" class="record" type="button"><i></i><span>开始录屏</span></button>
+        <a id="download" class="save" hidden>下载录屏</a>
+      </div>
+    </header>
+    <div class="workbench">
+      <section class="viewer" aria-label="模拟取景">
+        <canvas id="preview" width="960" height="720" aria-label="取景画面和虚拟曝光模式拨轮"></canvas>
+        <div class="viewer-footer">
+          <span><i></i> 模拟取景</span>
+          <span id="record-status" aria-live="polite">640 × 480 · LVGL</span>
+        </div>
+      </section>
+      <aside class="controls" aria-label="相机控制">
+        <div class="use-class">
+          <button id="still" type="button" aria-pressed="true">照片</button>
+          <button id="movie" type="button" aria-pressed="false">视频</button>
+          <button id="sq" type="button" aria-pressed="false" hidden>S&amp;Q</button>
+        </div>
+        <div class="mode-readout">
+          <span class="label">当前档位</span>
+          <strong id="active-mode">P</strong>
+          <span id="mode-description">程序自动</span>
+        </div>
+        <div class="lever">
+          <button class="detent" id="w" data-lever="w" type="button" aria-label="按住 W，逆时针转动">
+            <b>W</b><span>逆时针</span><kbd>←</kbd>
+          </button>
+          <button class="detent" id="t" data-lever="t" type="button" aria-label="按住 T，顺时针转动">
+            <b>T</b><span>顺时针</span><kbd>→</kbd>
+          </button>
+        </div>
+        <p class="instruction">按住匀速转动，每半秒一档。松手后自动吸附并生效。</p>
+        <button type="button" id="reverse" aria-pressed="false">交换 W / T 转向</button>
+        <div class="wheel-controls">
+          <button type="button" id="wheel-left" aria-label="外圈左转一格" disabled>左转</button>
+          <button type="button" id="h" data-lever="h">中央键</button>
+          <button type="button" id="wheel-right" aria-label="外圈右转一格" disabled>右转</button>
+        </div>
+        <p class="instruction">长按中央键或回车 0.5 秒，再按左右键逐档选择。短按确认，6 秒无操作取消。</p>
+        <div class="confirm-controls">
+          <button id="confirm" type="button">确认 <kbd>↵</kbd></button>
+          <button id="cancel" type="button">取消 <kbd>Esc</kbd></button>
+        </div>
+        <p id="status" class="status" aria-live="polite">正在连接模拟器</p>
+      </aside>
+    </div>
+  </main>
+</body>
+</html>

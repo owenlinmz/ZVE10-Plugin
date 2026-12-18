@@ -1,0 +1,11 @@
+GLIBC_2.4 {
+  global:
+    floorf;
+    ceilf;
+    sqrtf;
+    floor;
+    ceil;
+    sqrt;
+  local:
+    *;
+};

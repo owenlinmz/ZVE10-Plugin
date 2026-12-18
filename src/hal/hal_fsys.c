@@ -1,0 +1,1265 @@
+#define _GNU_SOURCE
+#include "zvp_hal.h"
+
+#include <dirent.h>
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#if defined(__arm__)
+__asm__(".symver dlopen, dlopen@GLIBC_2.4");
+__asm__(".symver dlsym, dlsym@GLIBC_2.4");
+#endif
+
+typedef uint32_t (*zvp_fn_fsys_mounts_t)(void);
+typedef int      (*zvp_fn_fsys_find_first_t)(const char *pattern, uint32_t attr_mask, void *find_info);
+typedef int      (*zvp_fn_fsys_find_next_t)(void *find_info);
+typedef int      (*zvp_fn_fsys_open_t)(const char *path, int *out_handle, int mode);
+typedef int      (*zvp_fn_fsys_read_t)(int handle, void *buf, uint32_t size);
+typedef int      (*zvp_fn_fsys_write_t)(int handle, const void *buf, uint32_t size);
+typedef int      (*zvp_fn_fsys_seek_t)(int handle, int64_t offset, int whence, int64_t *out_pos);
+typedef int      (*zvp_fn_fsys_close_t)(int handle);
+typedef int      (*zvp_fn_fsys_get_free_t)(int drv_char, uint32_t *out_info);
+typedef int      (*zvp_fn_fsys_remove_t)(const char *path);
+typedef int      (*zvp_fn_fsys_mkdir_t)(const char *path);
+
+static zvp_fn_fsys_mounts_t     s_fsys_mounts     = NULL;
+static zvp_fn_fsys_find_first_t s_fsys_find_first = NULL;
+static zvp_fn_fsys_find_next_t  s_fsys_find_next  = NULL;
+static zvp_fn_fsys_open_t       s_fsys_open       = NULL;
+static zvp_fn_fsys_read_t       s_fsys_read       = NULL;
+static zvp_fn_fsys_write_t      s_fsys_write      = NULL;
+static zvp_fn_fsys_seek_t       s_fsys_seek       = NULL;
+static zvp_fn_fsys_close_t      s_fsys_close      = NULL;
+static zvp_fn_fsys_get_free_t   s_fsys_free       = NULL;
+static zvp_fn_fsys_remove_t     s_fsys_remove     = NULL;
+static zvp_fn_fsys_mkdir_t      s_fsys_mkdir      = NULL;
+
+/* Fsys_Open / Fsys_Remove 必须解析到 libInfraFsys 的原始实现，不能用
+ * zvp_hal_find_sym(RTLD_DEFAULT)：插件自身导出了同名钩子（zvp_fopen_hook.c），
+ * 走 RTLD_DEFAULT 会命中钩子，导致读头重入状态机或 Fsys_Remove 自递归。 */
+static pthread_mutex_t       s_fsys_io_lock   = PTHREAD_MUTEX_INITIALIZER;
+static zvp_fn_fsys_open_t    s_fsys_open_raw  = NULL;
+static zvp_fn_fsys_remove_t  s_fsys_remove_raw = NULL;
+
+void zvp_hal_fsys_io_lock(void)
+{
+    (void)pthread_mutex_lock(&s_fsys_io_lock);
+}
+
+void zvp_hal_fsys_io_unlock(void)
+{
+    (void)pthread_mutex_unlock(&s_fsys_io_lock);
+}
+
+static void *resolve_libinfrafsys_sym(const char *name)
+{
+    void *fn = dlsym(RTLD_NEXT, name);
+    if (!fn) {
+        void *h = dlopen("libInfraFsys.so", RTLD_LAZY | RTLD_NOLOAD);
+        if (!h) {
+            h = dlopen("/usr/lib/libInfraFsys.so", RTLD_LAZY | RTLD_NOLOAD);
+        }
+        if (h) {
+            fn = dlsym(h, name);
+        }
+    }
+    return fn;
+}
+
+static zvp_fn_fsys_open_t resolve_fsys_open_raw(void)
+{
+    zvp_fn_fsys_open_t fn = __atomic_load_n(&s_fsys_open_raw, __ATOMIC_ACQUIRE);
+    if (fn) {
+        return fn;
+    }
+    fn = (zvp_fn_fsys_open_t)resolve_libinfrafsys_sym("Fsys_Open");
+    if (fn) {
+        __atomic_store_n(&s_fsys_open_raw, fn, __ATOMIC_RELEASE);
+    }
+    return fn;
+}
+
+static zvp_fn_fsys_remove_t resolve_fsys_remove_raw(void)
+{
+    zvp_fn_fsys_remove_t fn = __atomic_load_n(&s_fsys_remove_raw, __ATOMIC_ACQUIRE);
+    if (fn) {
+        return fn;
+    }
+    fn = (zvp_fn_fsys_remove_t)resolve_libinfrafsys_sym("Fsys_Remove");
+    if (fn) {
+        __atomic_store_n(&s_fsys_remove_raw, fn, __ATOMIC_RELEASE);
+    }
+    return fn;
+}
+
+static void resolve_fsys_syms(void)
+{
+    if (!s_fsys_mounts)     s_fsys_mounts     = (zvp_fn_fsys_mounts_t)zvp_hal_find_sym("Fsys_GetMountDrives", NULL);
+    if (!s_fsys_find_first) s_fsys_find_first = (zvp_fn_fsys_find_first_t)zvp_hal_find_sym("Fsys_FindFirst", NULL);
+    if (!s_fsys_find_next)  s_fsys_find_next  = (zvp_fn_fsys_find_next_t)zvp_hal_find_sym("Fsys_FindNext", NULL);
+    if (!s_fsys_open)       s_fsys_open       = resolve_fsys_open_raw();
+    if (!s_fsys_read)       s_fsys_read       = (zvp_fn_fsys_read_t)zvp_hal_find_sym("Fsys_Read", NULL);
+    if (!s_fsys_write)      s_fsys_write      = (zvp_fn_fsys_write_t)resolve_libinfrafsys_sym("Fsys_Write");
+    if (!s_fsys_seek)       s_fsys_seek       = (zvp_fn_fsys_seek_t)resolve_libinfrafsys_sym("Fsys_Seek");
+    if (!s_fsys_close)      s_fsys_close      = (zvp_fn_fsys_close_t)zvp_hal_find_sym("Fsys_Close", NULL);
+    if (!s_fsys_free)       s_fsys_free       = (zvp_fn_fsys_get_free_t)zvp_hal_find_sym("Fsys_GetFreeSpace", NULL);
+    if (!s_fsys_remove)     s_fsys_remove     = resolve_fsys_remove_raw();
+    if (!s_fsys_mkdir)      s_fsys_mkdir      = (zvp_fn_fsys_mkdir_t)resolve_libinfrafsys_sym("Fsys_Mkdir");
+}
+
+static bool is_fsys_drive_path(const char *p)
+{
+    return zvp_hal_is_fsys_drive_path(p);
+}
+
+uint32_t zvp_hal_get_mount_drives(void)
+{
+    resolve_fsys_syms();
+    if (s_fsys_mounts) {
+        return s_fsys_mounts();
+    }
+    int fd = open("/mnt/sd", O_RDONLY);
+    if (fd >= 0) {
+        close(fd);
+        return ZVP_FSYS_DRIVE_B_BIT;
+    }
+    return 0;
+}
+
+int zvp_hal_file_exists(const char *path)
+{
+    if (!path || !path[0]) {
+        return 0;
+    }
+    /* 任意 PrFILE2 盘符路径 ("A:/" .. "Z:/") 均走 Sony Fsys_Open / Fsys_FindFirst */
+    if (is_fsys_drive_path(path)) {
+        resolve_fsys_syms();
+        if (s_fsys_open && s_fsys_close) {
+            int handle = -1;
+            int rc = s_fsys_open(path, &handle, 0);
+            if (rc == 0 && handle >= 0) {
+                s_fsys_close(handle);
+                return 1;
+            }
+        }
+        if (s_fsys_find_first) {
+            uint8_t *fi = (uint8_t *)calloc(1u, 2088u);
+            if (fi) {
+                int frc = s_fsys_find_first(path, 0x80u, fi);
+                free(fi);
+                if (frc == 0) {
+                    return 1;
+                }
+            }
+        }
+        return 0;
+    }
+    int fd = open(path, O_RDONLY);
+    if (fd >= 0) {
+        close(fd);
+        return 1;
+    }
+    return 0;
+}
+
+int zvp_hal_remove_file(const char *path)
+{
+    if (!path || !path[0]) {
+        return -EINVAL;
+    }
+    if (unlink(path) != 0 && errno != ENOENT) {
+        return -(errno > 0 ? errno : EIO);
+    }
+    return 0;
+}
+
+int zvp_hal_fsys_get_free_mb_drv(int drv_char, uint32_t *out_free_mb)
+{
+    resolve_fsys_syms();
+    if (!s_fsys_free || !out_free_mb) {
+        return -1;
+    }
+    uint32_t info[10];
+    memset(info, 0, sizeof(info));
+    int rc = s_fsys_free(drv_char, info);
+    if (rc != 0 || info[3] == 0u || info[4] == 0u) {
+        return rc ? rc : -2;
+    }
+    uint64_t bytes = (uint64_t)info[1] * (uint64_t)info[3] * (uint64_t)info[4];
+    *out_free_mb = (uint32_t)(bytes / 1048576ull);
+    return 0;
+}
+
+int zvp_hal_fsys_get_free_mb(uint32_t *out_free_mb)
+{
+    return zvp_hal_fsys_get_free_mb_drv('A', out_free_mb);
+}
+
+void zvp_bridge_cleanup_internal_drive_b(void)
+{
+    resolve_fsys_syms();
+    if (!s_fsys_remove) {
+        zvp_logf("[cleanup] B:/ Fsys_Remove 不可用，跳过");
+        return;
+    }
+
+    static const char *const k_b_targets[] = {
+        "B:/ZVC00001.RAW",
+        "B:/ZVC00001.WAV",
+        "B:/ZVC00002.RAW",
+        "B:/ZVC00002.WAV",
+        "B:/ZVPD07.BIN"
+    };
+
+    uint32_t before_mb = 0u, after_mb = 0u;
+    int has_before = (zvp_hal_fsys_get_free_mb_drv('B', &before_mb) == 0);
+    uint32_t removed = 0u;
+
+    for (size_t i = 0; i < sizeof(k_b_targets) / sizeof(k_b_targets[0]); ++i) {
+        if (zvp_hal_file_exists(k_b_targets[i])) {
+            int rrc = s_fsys_remove(k_b_targets[i]);
+            zvp_logf("[cleanup] Fsys_Remove(%s) rc=%d", k_b_targets[i], rrc);
+            if (rrc == 0) {
+                removed++;
+            }
+        }
+    }
+
+    if (removed > 0u) {
+        int has_after = (zvp_hal_fsys_get_free_mb_drv('B', &after_mb) == 0);
+        zvp_logf("[cleanup] B:/ 清理完成: deleted=%u free_mb=%u->%u",
+                 (unsigned)removed,
+                 has_before ? (unsigned)before_mb : 0u,
+                 has_after ? (unsigned)after_mb : 0u);
+    } else if (has_before) {
+        zvp_logf("[cleanup] B:/ 已干净 (无残留测试文件, free_mb=%u)", (unsigned)before_mb);
+    }
+}
+
+int zvp_hal_read_file(const char *path, void *buf, size_t cap, size_t *out_len)
+{
+    if (!path || !buf || cap == 0u) {
+        return -EINVAL;
+    }
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) {
+        return -(errno > 0 ? errno : ENOENT);
+    }
+    size_t total = 0u;
+    int err = 0;
+    while (total < cap) {
+        ssize_t n = read(fd, (uint8_t *)buf + total, cap - total);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            err = -(errno > 0 ? errno : EIO);
+            break;
+        }
+        if (n == 0) {
+            break;
+        }
+        total += (size_t)n;
+    }
+    if (err == 0 && total == cap) {
+        uint8_t extra = 0u;
+        ssize_t n;
+        do {
+            n = read(fd, &extra, 1u);
+        } while (n < 0 && errno == EINTR);
+        if (n > 0) {
+            err = -EFBIG;
+        }
+    }
+    close(fd);
+    if (err == 0 && out_len) {
+        *out_len = total;
+    }
+    return err;
+}
+
+int zvp_hal_atomic_write_file(const char *dir, const char *path, const void *buf, size_t len)
+{
+    if (zvp_runtime_is_power_quiescing()) {
+        return 0;
+    }
+    if (!dir || !path || !buf || len == 0u) {
+        return -EINVAL;
+    }
+    if (mkdir(dir, 0755) != 0 && errno != EEXIST) {
+        int err = -(errno > 0 ? errno : EIO);
+        zvp_logf("[lut] mkdir(%s) failed rc=%d", dir, err);
+        return err;
+    }
+    char tmp[256];
+    int pn = snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    if (pn <= 0 || (size_t)pn >= sizeof(tmp)) {
+        return -ENAMETOOLONG;
+    }
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) {
+        return -(errno > 0 ? errno : EIO);
+    }
+    size_t done = 0u;
+    int err = 0;
+    while (done < len) {
+        ssize_t n = write(fd, (const uint8_t *)buf + done, len - done);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            err = -(errno > 0 ? errno : EIO);
+            break;
+        }
+        if (n == 0) {
+            err = -EIO;
+            break;
+        }
+        done += (size_t)n;
+    }
+    if (err == 0 && fsync(fd) != 0) {
+        err = -(errno > 0 ? errno : EIO);
+    }
+    if (close(fd) != 0 && err == 0) {
+        err = -(errno > 0 ? errno : EIO);
+    }
+    if (err == 0 && rename(tmp, path) != 0) {
+        err = -(errno > 0 ? errno : EIO);
+    }
+    if (err != 0) {
+        (void)unlink(tmp);
+        return err;
+    }
+    int dfd = open(dir, O_RDONLY);
+    if (dfd >= 0) {
+        (void)fsync(dfd);
+        close(dfd);
+    }
+    return 0;
+}
+
+static int read_fsys_file(const char *path, void *buf, size_t cap, size_t *out_len)
+{
+    resolve_fsys_syms();
+    if (!s_fsys_open || !s_fsys_read || !s_fsys_close || !path || !buf || cap == 0u) {
+        return -ENOSYS;
+    }
+    int fh = -1;
+    int rc = s_fsys_open(path, &fh, 0);
+    if (rc != 0 || fh < 0) {
+        return rc ? rc : -ENOENT;
+    }
+    size_t total = 0u;
+    int err = 0;
+    while (total < cap) {
+        size_t want = cap - total;
+        if (want > 16384u) want = 16384u;
+        int rd = s_fsys_read(fh, (uint8_t *)buf + total, (uint32_t)want);
+        if (rd < 0) {
+            err = rd;
+            break;
+        }
+        if (rd == 0) {
+            break;
+        }
+        total += (size_t)rd;
+    }
+    if (err == 0 && total == cap) {
+        uint8_t extra = 0u;
+        int rd = s_fsys_read(fh, &extra, 1u);
+        if (rd > 0) {
+            err = -EFBIG;
+        }
+    }
+    (void)s_fsys_close(fh);
+    if (err == 0 && out_len) {
+        *out_len = total;
+    }
+    return err;
+}
+
+int zvp_hal_read_sd_file(const char *path, void *buf, size_t cap, size_t *out_len)
+{
+    if (is_fsys_drive_path(path)) {
+        return read_fsys_file(path, buf, cap, out_len);
+    }
+    return zvp_hal_read_file(path, buf, cap, out_len);
+}
+
+int zvp_bridge_read_sd_file(const char *path, void *buf, size_t cap, size_t *out_len)
+{
+    return zvp_hal_read_sd_file(path, buf, cap, out_len);
+}
+
+/* 读取文件头部（最多 cap 字节）：JPEG 的 EXIF 位于文件开头，不需要整文件读取。
+ * 与 zvp_hal_read_sd_file 的区别：文件更大时不返回 -EFBIG，而是正常返回已读长度。 */
+int zvp_hal_read_sd_head(const char *path, void *buf, size_t cap, size_t *out_len)
+{
+    if (!path || !buf || cap == 0u) {
+        return -EINVAL;
+    }
+    if (out_len) {
+        *out_len = 0u;
+    }
+    if (is_fsys_drive_path(path)) {
+        resolve_fsys_syms();
+        if (!s_fsys_open || !s_fsys_read || !s_fsys_close) {
+            return -ENOSYS;
+        }
+        zvp_hal_fsys_io_lock();
+        int fh = -1;
+        int rc = s_fsys_open(path, &fh, 0);
+        if (rc != 0 || fh < 0) {
+            zvp_hal_fsys_io_unlock();
+            return rc ? rc : -ENOENT;
+        }
+        size_t total = 0u;
+        int err = 0;
+        while (total < cap) {
+            size_t want = cap - total;
+            if (want > 16384u) want = 16384u;
+            int rd = s_fsys_read(fh, (uint8_t *)buf + total, (uint32_t)want);
+            if (rd < 0) {
+                err = rd;
+                break;
+            }
+            if (rd == 0) {
+                break;
+            }
+            total += (size_t)rd;
+        }
+        (void)s_fsys_close(fh);
+        zvp_hal_fsys_io_unlock();
+        if (err != 0) {
+            return err;
+        }
+        if (out_len) {
+            *out_len = total;
+        }
+        return 0;
+    }
+
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) {
+        return -(errno > 0 ? errno : ENOENT);
+    }
+    size_t total = 0u;
+    int err = 0;
+    while (total < cap) {
+        ssize_t n = read(fd, (uint8_t *)buf + total, cap - total);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            err = -(errno > 0 ? errno : EIO);
+            break;
+        }
+        if (n == 0) {
+            break;
+        }
+        total += (size_t)n;
+    }
+    close(fd);
+    if (err != 0) {
+        return err;
+    }
+    if (out_len) {
+        *out_len = total;
+    }
+    return 0;
+}
+
+int zvp_hal_fsys_mkdir(const char *path)
+{
+    if (!path || !path[0]) {
+        return -EINVAL;
+    }
+    if (is_fsys_drive_path(path)) {
+        resolve_fsys_syms();
+        if (!s_fsys_mkdir) {
+            return -ENOSYS;
+        }
+        zvp_hal_fsys_io_lock();
+        int rc = s_fsys_mkdir(path);
+        zvp_hal_fsys_io_unlock();
+        if (rc == 0) {
+            return 0;
+        }
+        /* 已存在目录按成功处理，避免重复建目录中断写盘流程 */
+        if (zvp_hal_file_exists(path)) {
+            return 0;
+        }
+        return rc;
+    }
+    if (mkdir(path, 0755) != 0 && errno != EEXIST) {
+        return -(errno > 0 ? errno : EIO);
+    }
+    return 0;
+}
+
+int zvp_hal_write_sd_file(const char *dir, const char *path, const void *buf, size_t len)
+{
+    if (!path || !path[0] || (!buf && len > 0u)) {
+        return -EINVAL;
+    }
+    if (zvp_runtime_is_power_quiescing()) {
+        return -ESHUTDOWN;
+    }
+    if (is_fsys_drive_path(path)) {
+        resolve_fsys_syms();
+        if (!s_fsys_open || !s_fsys_write || !s_fsys_close) {
+            return -ENOSYS;
+        }
+        zvp_hal_fsys_io_lock();
+        if (dir && dir[0] && s_fsys_mkdir) {
+            (void)s_fsys_mkdir(dir);
+        }
+        int fh = -1;
+        /* libObj.so 实机调用序列证实：mode=1 只读，mode=6 (0x02|0x04) 写入并创建 */
+        int rc = s_fsys_open(path, &fh, 6);
+        if (rc != 0 || fh < 0) {
+            zvp_hal_fsys_io_unlock();
+            return rc ? rc : -EIO;
+        }
+        size_t done = 0u;
+        int err = 0;
+        while (done < len) {
+            size_t chunk = len - done;
+            if (chunk > 65536u) chunk = 65536u;
+            int wr = s_fsys_write(fh, (const uint8_t *)buf + done, (uint32_t)chunk);
+            if (wr <= 0) {
+                err = (wr < 0) ? wr : -EIO;
+                break;
+            }
+            done += (size_t)wr;
+        }
+        int crc = s_fsys_close(fh);
+        if (err == 0 && crc != 0) {
+            err = crc;
+        }
+        if (err != 0 && s_fsys_remove) {
+            (void)s_fsys_remove(path);
+        }
+        zvp_hal_fsys_io_unlock();
+        return err;
+    }
+    if (dir && dir[0]) {
+        if (mkdir(dir, 0755) != 0 && errno != EEXIST) {
+            return -(errno > 0 ? errno : EIO);
+        }
+    }
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) {
+        return -(errno > 0 ? errno : EIO);
+    }
+    size_t done = 0u;
+    int err = 0;
+    while (done < len) {
+        ssize_t n = write(fd, (const uint8_t *)buf + done, len - done);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            err = -(errno > 0 ? errno : EIO);
+            break;
+        }
+        if (n == 0) {
+            err = -EIO;
+            break;
+        }
+        done += (size_t)n;
+    }
+    if (err == 0 && fsync(fd) != 0) {
+        err = -(errno > 0 ? errno : EIO);
+    }
+    if (close(fd) != 0 && err == 0) {
+        err = -(errno > 0 ? errno : EIO);
+    }
+    if (err != 0) {
+        (void)unlink(path);
+    }
+    return err;
+}
+
+static int fsys_write_buf(int fh, const void *buf, size_t len)
+{
+    size_t done = 0u;
+    while (done < len) {
+        size_t chunk = len - done;
+        if (chunk > 65536u) chunk = 65536u;
+        int wr = s_fsys_write(fh, (const uint8_t *)buf + done, (uint32_t)chunk);
+        if (wr <= 0) {
+            return (wr < 0) ? wr : -EIO;
+        }
+        done += (size_t)wr;
+    }
+    return 0;
+}
+
+static int posix_write_buf(int fd, const void *buf, size_t len)
+{
+    size_t done = 0u;
+    while (done < len) {
+        ssize_t n = write(fd, (const uint8_t *)buf + done, len - done);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return -(errno > 0 ? errno : EIO);
+        }
+        if (n == 0) return -EIO;
+        done += (size_t)n;
+    }
+    return 0;
+}
+
+int zvp_hal_append_sd_file_hdr(const char *dir, const char *path,
+                               const void *hdr, size_t hdr_len,
+                               const void *data, size_t data_len)
+{
+    if (!path || !path[0] || (!data && data_len > 0u)) {
+        return -EINVAL;
+    }
+    if (zvp_runtime_is_power_quiescing()) {
+        return -ESHUTDOWN;
+    }
+    if (is_fsys_drive_path(path)) {
+        resolve_fsys_syms();
+        if (!s_fsys_open || !s_fsys_write || !s_fsys_close || !s_fsys_seek) {
+            return -ENOSYS;
+        }
+        zvp_hal_fsys_io_lock();
+        if (dir && dir[0] && s_fsys_mkdir) {
+            (void)s_fsys_mkdir(dir);
+        }
+        int fh = -1;
+        /* mode=6 (0x02|0x04): 不存在时创建，存在时保留原数据打开 */
+        int rc = s_fsys_open(path, &fh, 6);
+        if (rc != 0 || fh < 0) {
+            zvp_hal_fsys_io_unlock();
+            return rc ? rc : -EIO;
+        }
+        int64_t end_pos = 0;
+        int err = s_fsys_seek(fh, 0, 2, &end_pos);
+        if (err == 0 && end_pos == 0 && hdr && hdr_len > 0u) {
+            err = fsys_write_buf(fh, hdr, hdr_len);
+        }
+        if (err == 0 && data && data_len > 0u) {
+            err = fsys_write_buf(fh, data, data_len);
+        }
+        int crc = s_fsys_close(fh);
+        if (err == 0 && crc != 0) err = crc;
+        zvp_hal_fsys_io_unlock();
+        return err;
+    }
+
+    if (dir && dir[0]) {
+        if (mkdir(dir, 0755) != 0 && errno != EEXIST) {
+            return -(errno > 0 ? errno : EIO);
+        }
+    }
+    int fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd < 0) {
+        return -(errno > 0 ? errno : EIO);
+    }
+    off_t end_pos = lseek(fd, 0, SEEK_END);
+    int err = (end_pos < 0) ? -(errno > 0 ? errno : EIO) : 0;
+    if (err == 0 && end_pos == 0 && hdr && hdr_len > 0u) {
+        err = posix_write_buf(fd, hdr, hdr_len);
+    }
+    if (err == 0 && data && data_len > 0u) {
+        err = posix_write_buf(fd, data, data_len);
+    }
+    if (err == 0 && fsync(fd) != 0) {
+        err = -(errno > 0 ? errno : EIO);
+    }
+    if (close(fd) != 0 && err == 0) {
+        err = -(errno > 0 ? errno : EIO);
+    }
+    return err;
+}
+
+int zvp_hal_read_sd_range(const char *path, size_t offset, void *buf, size_t len, size_t *out_len)
+{
+    if (out_len) *out_len = 0u;
+    if (!path || !path[0] || !buf || len == 0u) {
+        return -EINVAL;
+    }
+    if (is_fsys_drive_path(path)) {
+        resolve_fsys_syms();
+        if (!s_fsys_open || !s_fsys_read || !s_fsys_close) {
+            return -ENOSYS;
+        }
+        zvp_hal_fsys_io_lock();
+        int fh = -1;
+        int rc = s_fsys_open(path, &fh, 0);
+        if (rc != 0 || fh < 0) {
+            zvp_hal_fsys_io_unlock();
+            return rc ? rc : -ENOENT;
+        }
+        if (offset > 0u) {
+            bool seek_ok = false;
+            if (s_fsys_seek) {
+                int64_t pos = 0;
+                int src = s_fsys_seek(fh, (int64_t)offset, 0, &pos);
+                if (src == 0) seek_ok = true;
+            }
+            if (!seek_ok) {
+                /* 兜底顺序丢弃；避免整读 10MB JPG */
+                uint8_t skip[4096];
+                size_t left = offset;
+                while (left > 0u) {
+                    size_t want = left > sizeof(skip) ? sizeof(skip) : left;
+                    int rd = s_fsys_read(fh, skip, (uint32_t)want);
+                    if (rd <= 0) {
+                        (void)s_fsys_close(fh);
+                        zvp_hal_fsys_io_unlock();
+                        if (out_len) *out_len = 0u;
+                        return 0;
+                    }
+                    left -= (size_t)rd;
+                }
+            }
+        }
+        size_t total = 0u;
+        int err = 0;
+        while (total < len) {
+            size_t want = len - total;
+            if (want > 16384u) want = 16384u;
+            int rd = s_fsys_read(fh, (uint8_t *)buf + total, (uint32_t)want);
+            if (rd < 0) {
+                err = rd;
+                break;
+            }
+            if (rd == 0) {
+                break;
+            }
+            total += (size_t)rd;
+        }
+        (void)s_fsys_close(fh);
+        zvp_hal_fsys_io_unlock();
+        if (err != 0) {
+            return err;
+        }
+        if (out_len) *out_len = total;
+        return 0;
+    }
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) {
+        return -(errno > 0 ? errno : ENOENT);
+    }
+    if (offset > 0u && lseek(fd, (off_t)offset, SEEK_SET) < 0) {
+        int err = -(errno > 0 ? errno : EIO);
+        close(fd);
+        return err;
+    }
+    size_t total = 0u;
+    int err = 0;
+    while (total < len) {
+        ssize_t n = read(fd, (uint8_t *)buf + total, len - total);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            err = -(errno > 0 ? errno : EIO);
+            break;
+        }
+        if (n == 0) break;
+        total += (size_t)n;
+    }
+    close(fd);
+    if (err != 0) return err;
+    if (out_len) *out_len = total;
+    return 0;
+}
+
+#if ZVP_FEAT_LUT
+static bool ends_with_zplook_ci(const char *name)
+{
+    if (!name) return false;
+    size_t len = strlen(name);
+    if (len < 7u) return false;
+    const char *ext = name + len - 7u;
+    return ext[0] == '.' &&
+           (ext[1] == 'z' || ext[1] == 'Z') &&
+           (ext[2] == 'p' || ext[2] == 'P') &&
+           (ext[3] == 'l' || ext[3] == 'L') &&
+           (ext[4] == 'o' || ext[4] == 'O') &&
+           (ext[5] == 'o' || ext[5] == 'O') &&
+           (ext[6] == 'k' || ext[6] == 'K');
+}
+
+static void try_add_sd_bundle(zvp_lut_sd_item_t *items,
+                              uint32_t max_items,
+                              uint32_t *io_count,
+                              uint8_t *scratch_buf,
+                              const char *name,
+                              const char *full_path)
+{
+    if (!items || !io_count || *io_count >= max_items || !scratch_buf || !name || !full_path) {
+        return;
+    }
+    for (uint32_t i = 0u; i < *io_count; i++) {
+        if (strcmp(items[i].path, full_path) == 0) {
+            return;
+        }
+    }
+    size_t got = 0u;
+    int rrc = zvp_hal_read_sd_file(full_path, scratch_buf, ZVP_LUT_BUNDLE_MAX_BYTES, &got);
+    if (rrc != 0) {
+        zvp_logf("[lut] sd read(%s) skip rc=%d", full_path, rrc);
+        return;
+    }
+    uint32_t lcnt = 0u;
+    int vrc = zvp_lut_validate_bundle(scratch_buf, got, &lcnt, NULL);
+    if (vrc != 0) {
+        zvp_logf("[lut] sd validate(%s len=%u) skip rc=%d", full_path, (unsigned)got, vrc);
+        return;
+    }
+    zvp_lut_sd_item_t *it = &items[(*io_count)++];
+    memset(it, 0, sizeof(*it));
+    snprintf(it->name, sizeof(it->name), "%s", name);
+    snprintf(it->path, sizeof(it->path), "%s", full_path);
+    it->size = (uint32_t)got;
+    it->look_count = (uint8_t)lcnt;
+    it->is_embedded = false;
+    zvp_logf("[lut] sd 发现有效包: %s (%u款, %uB)", full_path, (unsigned)lcnt, (unsigned)got);
+}
+
+static void scan_fsys_dir(const char *dir_path,
+                          zvp_lut_sd_item_t *items,
+                          uint32_t max_items,
+                          uint32_t *io_count,
+                          uint8_t *scratch_buf)
+{
+    if (!is_fsys_drive_path(dir_path) || !s_fsys_find_first || !s_fsys_find_next || *io_count >= max_items) {
+        return;
+    }
+    static const char *const k_globs[] = { "*.ZPL*", "*.zpl*", "*.*" };
+    uint8_t *find_info = (uint8_t *)calloc(1u, 2088u);
+    if (!find_info) return;
+
+    int rc = -1;
+    for (size_t g = 0u; g < sizeof(k_globs) / sizeof(k_globs[0]); g++) {
+        char pat[ZVP_LUT_SD_PATH_LEN];
+        int pn = snprintf(pat, sizeof(pat), "%s/%s", dir_path, k_globs[g]);
+        if (pn <= 0 || (size_t)pn >= sizeof(pat)) continue;
+        memset(find_info, 0, 2088u);
+        rc = s_fsys_find_first(pat, 0x80u, find_info);
+        if (rc == 0) break;
+    }
+    if (rc == 0) {
+        do {
+            const char *fname = NULL;
+            memcpy(&fname, find_info + 0u, sizeof(fname));
+            uint8_t attr = find_info[38u];
+            if (fname && fname[0] && fname[0] != '.' && (attr & 0x10u) == 0u && ends_with_zplook_ci(fname)) {
+                char full[ZVP_LUT_SD_PATH_LEN];
+                int fn = snprintf(full, sizeof(full), "%s/%s", dir_path, fname);
+                if (fn > 0 && (size_t)fn < sizeof(full)) {
+                    try_add_sd_bundle(items, max_items, io_count, scratch_buf, fname, full);
+                }
+            }
+        } while (*io_count < max_items && s_fsys_find_next(find_info) == 0);
+    }
+    free(find_info);
+}
+
+static void scan_posix_dir(const char *dir_path,
+                           zvp_lut_sd_item_t *items,
+                           uint32_t max_items,
+                           uint32_t *io_count,
+                           uint8_t *scratch_buf)
+{
+    if (!dir_path || *io_count >= max_items) return;
+    DIR *d = opendir(dir_path);
+    if (!d) return;
+    struct dirent *ent;
+    while (*io_count < max_items && (ent = readdir(d)) != NULL) {
+        if (ent->d_name[0] != '.' && ends_with_zplook_ci(ent->d_name)) {
+            char full[ZVP_LUT_SD_PATH_LEN];
+            int n = snprintf(full, sizeof(full), "%s/%s", dir_path, ent->d_name);
+            if (n > 0 && (size_t)n < sizeof(full)) {
+                try_add_sd_bundle(items, max_items, io_count, scratch_buf, ent->d_name, full);
+            }
+        }
+    }
+    closedir(d);
+}
+
+int zvp_hal_scan_sd_bundles(zvp_lut_sd_item_t *out_items, uint32_t max_items, uint32_t *out_count)
+{
+    if (out_count) *out_count = 0u;
+    if (!out_items || max_items == 0u) return -EINVAL;
+
+    uint8_t *scratch = (uint8_t *)malloc(ZVP_LUT_BUNDLE_MAX_BYTES);
+    if (!scratch) return -ENOMEM;
+
+    resolve_fsys_syms();
+    uint32_t count = 0u;
+
+    if (s_fsys_mounts && s_fsys_find_first && s_fsys_find_next) {
+        uint32_t drives = s_fsys_mounts();
+        static const char *const k_sub_dirs[] = { "ZVP", "PRIVATE/SONY/PRO/LUT" };
+        /* 优先扫 B:..Z:（真机 SD 卡多位于 B:），再扫 A: */
+        for (uint32_t pass = 0u; pass < 2u && count < max_items; pass++) {
+            uint32_t start = (pass == 0u) ? 1u : 0u;
+            uint32_t end = (pass == 0u) ? 26u : 1u;
+            for (uint32_t d = start; d < end && count < max_items; d++) {
+                if ((drives & (1u << d)) == 0u) continue;
+                for (size_t s = 0u; s < sizeof(k_sub_dirs) / sizeof(k_sub_dirs[0]); s++) {
+                    char dir_buf[ZVP_LUT_SD_PATH_LEN];
+                    snprintf(dir_buf, sizeof(dir_buf), "%c:/%s", (char)('A' + d), k_sub_dirs[s]);
+                    scan_fsys_dir(dir_buf, out_items, max_items, &count, scratch);
+                }
+            }
+        }
+    }
+
+    static const char *const k_posix_dirs[] = {
+        "/setting/zvp/bundles", "/mnt/sd/ZVP", "/mnt/sd/PRIVATE/SONY/PRO/LUT", "/tmp/zvp_import"
+    };
+    for (size_t i = 0u; i < sizeof(k_posix_dirs) / sizeof(k_posix_dirs[0]) && count < max_items; i++) {
+        scan_posix_dir(k_posix_dirs[i], out_items, max_items, &count, scratch);
+    }
+
+    free(scratch);
+    if (out_count) *out_count = count;
+    zvp_logf("[lut] SD扫盘完成: found=%u", (unsigned)count);
+    return 0;
+}
+#endif /* ZVP_FEAT_LUT */
+
+#if ZVP_FEAT_POSE_GUIDE
+static bool ends_with_ci(const char *s, const char *suffix)
+{
+    if (!s || !suffix) return false;
+    size_t sl = strlen(s);
+    size_t xl = strlen(suffix);
+    if (sl < xl) return false;
+    const char *p = s + sl - xl;
+    for (size_t i = 0u; i < xl; ++i) {
+        char a = p[i];
+        char b = suffix[i];
+        if (a >= 'A' && a <= 'Z') a = (char)(a - 'A' + 'a');
+        if (b >= 'A' && b <= 'Z') b = (char)(b - 'A' + 'a');
+        if (a != b) return false;
+    }
+    return true;
+}
+
+static bool classify_pose_filename(const char *name, uint8_t *out_fmt)
+{
+    if (!name || !name[0] || name[0] == '.') return false;
+    if (ends_with_ci(name, ".zppose")) {
+        if (out_fmt) *out_fmt = (uint8_t)ZVP_POSE_FMT_RLE;
+        return true;
+    }
+    if (ends_with_ci(name, ".png")) {
+        if (out_fmt) *out_fmt = (uint8_t)ZVP_POSE_FMT_PNG;
+        return true;
+    }
+    if (ends_with_ci(name, ".jpg") || ends_with_ci(name, ".jpeg")) {
+        if (out_fmt) *out_fmt = (uint8_t)ZVP_POSE_FMT_JPG;
+        return true;
+    }
+    return false;
+}
+
+static void add_pose_sd_entry(zvp_pose_sd_item_t *items, uint32_t max_items,
+                              uint32_t *io_count, uint32_t *io_bundles, uint32_t *io_imgs,
+                              const char *name, const char *full_path, uint8_t img_fmt)
+{
+    if (!items || !io_count || *io_count >= max_items || !name || !full_path) return;
+    bool is_bundle = (img_fmt == (uint8_t)ZVP_POSE_FMT_RLE);
+    if (is_bundle && io_bundles && *io_bundles >= ZVP_POSE_MAX_SD_BUNDLES) return;
+    if (!is_bundle && io_imgs && *io_imgs >= ZVP_POSE_MAX_SD_IMAGES) return;
+
+    for (uint32_t i = 0u; i < *io_count; ++i) {
+        if (strcmp(items[i].path, full_path) == 0) return;
+    }
+    zvp_pose_sd_item_t *dst = &items[(*io_count)++];
+    memset(dst, 0, sizeof(*dst));
+    snprintf(dst->name, sizeof(dst->name), "%s", name);
+    snprintf(dst->path, sizeof(dst->path), "%s", full_path);
+    dst->img_fmt = img_fmt;
+    if (is_bundle) {
+        if (io_bundles) (*io_bundles)++;
+    } else {
+        if (io_imgs) (*io_imgs)++;
+    }
+}
+
+static void scan_pose_fsys_dir(const char *dir_path,
+                               zvp_pose_sd_item_t *items, uint32_t max_items,
+                               uint32_t *io_count, uint32_t *io_bundles, uint32_t *io_imgs)
+{
+    if (!is_fsys_drive_path(dir_path) || !s_fsys_find_first || !s_fsys_find_next ||
+        *io_count >= max_items) {
+        return;
+    }
+    uint8_t *find_info = (uint8_t *)calloc(1u, 2088u);
+    if (!find_info) return;
+
+    char pat[ZVP_POSE_PATH_LEN];
+    int pn = snprintf(pat, sizeof(pat), "%s/*.*", dir_path);
+    if (pn > 0 && (size_t)pn < sizeof(pat)) {
+        zvp_hal_fsys_io_lock();
+        int rc = s_fsys_find_first(pat, 0x80u, find_info);
+        if (rc == 0) {
+            do {
+                const char *fname = NULL;
+                memcpy(&fname, find_info + 0u, sizeof(fname));
+                uint8_t attr = find_info[38u];
+                uint8_t fmt = 0u;
+                if (fname && (attr & 0x10u) == 0u && classify_pose_filename(fname, &fmt)) {
+                    char full[ZVP_POSE_PATH_LEN];
+                    int fn = snprintf(full, sizeof(full), "%s/%s", dir_path, fname);
+                    if (fn > 0 && (size_t)fn < sizeof(full)) {
+                        add_pose_sd_entry(items, max_items, io_count, io_bundles, io_imgs,
+                                          fname, full, fmt);
+                    }
+                }
+            } while (*io_count < max_items && s_fsys_find_next(find_info) == 0);
+        }
+        zvp_hal_fsys_io_unlock();
+    }
+    free(find_info);
+}
+
+static void scan_pose_posix_dir(const char *dir_path,
+                                zvp_pose_sd_item_t *items, uint32_t max_items,
+                                uint32_t *io_count, uint32_t *io_bundles, uint32_t *io_imgs)
+{
+    if (!dir_path || *io_count >= max_items) return;
+    DIR *d = opendir(dir_path);
+    if (!d) return;
+    struct dirent *ent;
+    while (*io_count < max_items && (ent = readdir(d)) != NULL) {
+        uint8_t fmt = 0u;
+        if (classify_pose_filename(ent->d_name, &fmt)) {
+            char full[ZVP_POSE_PATH_LEN];
+            int n = snprintf(full, sizeof(full), "%s/%s", dir_path, ent->d_name);
+            if (n > 0 && (size_t)n < sizeof(full)) {
+                add_pose_sd_entry(items, max_items, io_count, io_bundles, io_imgs,
+                                  ent->d_name, full, fmt);
+            }
+        }
+    }
+    closedir(d);
+}
+
+int zvp_hal_scan_sd_poses(zvp_pose_sd_item_t *out_items, uint32_t max_items, uint32_t *out_count)
+{
+    if (out_count) *out_count = 0u;
+    if (!out_items || max_items == 0u) return -EINVAL;
+
+    resolve_fsys_syms();
+    uint32_t count = 0u;
+    uint32_t n_bundles = 0u;
+    uint32_t n_imgs = 0u;
+
+    if (s_fsys_mounts && s_fsys_find_first && s_fsys_find_next) {
+        uint32_t drives = s_fsys_mounts();
+        /* 优先扫描 A:/ZVP/POSES/，再回退 B:..Z:/ZVP/POSES/ */
+        for (uint32_t d = 0u; d < 26u && count < max_items; ++d) {
+            if ((drives & (1u << d)) == 0u) continue;
+            char dir_buf[ZVP_POSE_PATH_LEN];
+            snprintf(dir_buf, sizeof(dir_buf), "%c:/ZVP/POSES", (char)('A' + d));
+            scan_pose_fsys_dir(dir_buf, out_items, max_items, &count, &n_bundles, &n_imgs);
+        }
+    }
+
+    static const char *const k_posix_pose_dirs[] = {
+        "/setting/zvp/poses", "/mnt/sd/ZVP/POSES"
+    };
+    for (size_t i = 0u; i < sizeof(k_posix_pose_dirs) / sizeof(k_posix_pose_dirs[0]) && count < max_items; ++i) {
+        scan_pose_posix_dir(k_posix_pose_dirs[i], out_items, max_items, &count, &n_bundles, &n_imgs);
+    }
+
+    if (out_count) *out_count = count;
+    zvp_logf("[pose] SD 扫描完成: total=%u (zppose=%u, img=%u)",
+             (unsigned)count, (unsigned)n_bundles, (unsigned)n_imgs);
+    return 0;
+}
+#endif /* ZVP_FEAT_POSE_GUIDE */
+
+#if ZVP_FEAT_VIDEO_META
+static char vm_ascii_upper(char c)
+{
+    if (c >= 'a' && c <= 'z') return (char)(c - 'a' + 'A');
+    return c;
+}
+
+static bool vm_extract_mp4_stem(const char *fname, char *out_stem, size_t cap)
+{
+    if (!fname || !fname[0] || fname[0] == '.' || !out_stem || cap == 0u) {
+        return false;
+    }
+    size_t len = strlen(fname);
+    if (len < 5u || len - 4u >= cap) return false;
+    const char *ext = fname + len - 4u;
+    if (ext[0] != '.' ||
+        vm_ascii_upper(ext[1]) != 'M' ||
+        vm_ascii_upper(ext[2]) != 'P' ||
+        ext[3] != '4') {
+        return false;
+    }
+    size_t slen = len - 4u;
+    memcpy(out_stem, fname, slen);
+    out_stem[slen] = '\0';
+    return true;
+}
+
+static void vm_stem_hashes(const char *stem, uint32_t *out_h1, uint32_t *out_h2)
+{
+    uint32_t h1 = 2166136261u;
+    uint32_t h2 = 5381u;
+    for (size_t i = 0u; stem[i]; ++i) {
+        uint8_t c = (uint8_t)vm_ascii_upper(stem[i]);
+        h1 ^= c;
+        h1 *= 16777619u;
+        h2 = ((h2 << 5u) + h2) ^ c;
+    }
+    *out_h1 = h1;
+    *out_h2 = h2;
+}
+
+static bool vm_bloom_has(const zvp_clip_baseline_t *base, const char *stem)
+{
+    uint32_t h1 = 0u, h2 = 0u;
+    vm_stem_hashes(stem, &h1, &h2);
+    uint32_t b1 = h1 & 4095u;
+    uint32_t b2 = h2 & 4095u;
+    return ((base->bloom[b1 >> 6u] & (1ULL << (b1 & 63u))) != 0ULL) &&
+           ((base->bloom[b2 >> 6u] & (1ULL << (b2 & 63u))) != 0ULL);
+}
+
+static bool vm_stem_is_newer(const char *cand, const char *cur)
+{
+    if (!cand || !cand[0]) return false;
+    if (!cur || !cur[0]) return true;
+    size_t lc = strlen(cand);
+    size_t lo = strlen(cur);
+    if (lc != lo) return lc > lo;
+    for (size_t i = 0u; i < lc; ++i) {
+        char a = vm_ascii_upper(cand[i]);
+        char b = vm_ascii_upper(cur[i]);
+        if (a != b) return (uint8_t)a > (uint8_t)b;
+    }
+    return false;
+}
+
+void zvp_hal_m4root_baseline_mark(zvp_clip_baseline_t *base, const char *stem)
+{
+    if (!base || !stem || !stem[0]) return;
+    uint32_t h1 = 0u, h2 = 0u;
+    vm_stem_hashes(stem, &h1, &h2);
+    uint32_t b1 = h1 & 4095u;
+    uint32_t b2 = h2 & 4095u;
+    base->bloom[b1 >> 6u] |= (1ULL << (b1 & 63u));
+    base->bloom[b2 >> 6u] |= (1ULL << (b2 & 63u));
+    base->count++;
+    if (vm_stem_is_newer(stem, base->max_stem)) {
+        snprintf(base->max_stem, sizeof(base->max_stem), "%s", stem);
+    }
+    base->initialized = true;
+}
+
+int zvp_hal_scan_m4root_clips(zvp_clip_baseline_t *io_base,
+                              char *out_new_stem, size_t stem_cap,
+                              char *out_dir, size_t dir_cap,
+                              uint32_t *out_total_clips)
+{
+    if (out_total_clips) *out_total_clips = 0u;
+    if (!io_base) return -EINVAL;
+
+    resolve_fsys_syms();
+    if (!s_fsys_mounts || !s_fsys_find_first || !s_fsys_find_next) {
+        return -ENOSYS;
+    }
+
+    uint32_t drives = s_fsys_mounts();
+    if (drives == 0u) return -ENODEV;
+
+    uint8_t *find_info = (uint8_t *)calloc(1u, 2088u);
+    if (!find_info) return -ENOMEM;
+
+    bool init_only = (out_new_stem == NULL || stem_cap == 0u);
+    if (init_only) {
+        memset(io_base, 0, sizeof(*io_base));
+    }
+
+    uint32_t total = 0u;
+    char best_new[64] = { 0 };
+    char best_new_dir[64] = { 0 };
+    char cur_max[64] = { 0 };
+    char cur_max_dir[64] = { 0 };
+
+    for (uint32_t d = 0u; d < 26u; ++d) {
+        if ((drives & (1u << d)) == 0u) continue;
+        char dir_buf[64];
+        char pat[96];
+        snprintf(dir_buf, sizeof(dir_buf), "%c:/PRIVATE/M4ROOT/CLIP", (char)('A' + d));
+        snprintf(pat, sizeof(pat), "%s/*.*", dir_buf);
+
+        zvp_hal_fsys_io_lock();
+        memset(find_info, 0, 2088u);
+        int rc = s_fsys_find_first(pat, 0x80u, find_info);
+        if (rc == 0) {
+            do {
+                const char *fname = NULL;
+                memcpy(&fname, find_info + 0u, sizeof(fname));
+                uint8_t attr = find_info[38u];
+                char stem[64];
+                if (fname && (attr & 0x10u) == 0u &&
+                    vm_extract_mp4_stem(fname, stem, sizeof(stem))) {
+                    total++;
+                    if (init_only) {
+                        zvp_hal_m4root_baseline_mark(io_base, stem);
+                    } else {
+                        if (vm_stem_is_newer(stem, cur_max)) {
+                            snprintf(cur_max, sizeof(cur_max), "%s", stem);
+                            snprintf(cur_max_dir, sizeof(cur_max_dir), "%s", dir_buf);
+                        }
+                        if (!io_base->initialized || !vm_bloom_has(io_base, stem)) {
+                            if (vm_stem_is_newer(stem, best_new)) {
+                                snprintf(best_new, sizeof(best_new), "%s", stem);
+                                snprintf(best_new_dir, sizeof(best_new_dir), "%s", dir_buf);
+                            }
+                        }
+                    }
+                }
+            } while (s_fsys_find_next(find_info) == 0);
+        }
+        zvp_hal_fsys_io_unlock();
+    }
+    free(find_info);
+
+    if (out_total_clips) *out_total_clips = total;
+    if (init_only) {
+        io_base->initialized = true;
+        return 0;
+    }
+
+    const char *picked = NULL;
+    const char *picked_dir = NULL;
+    if (best_new[0] != '\0') {
+        picked = best_new;
+        picked_dir = best_new_dir;
+    } else if (total > io_base->count && vm_stem_is_newer(cur_max, io_base->max_stem)) {
+        picked = cur_max;
+        picked_dir = cur_max_dir;
+    }
+
+    if (!picked) {
+        return -ENOENT;
+    }
+    snprintf(out_new_stem, stem_cap, "%s", picked);
+    if (out_dir && dir_cap > 0u) {
+        snprintf(out_dir, dir_cap, "%s", picked_dir ? picked_dir : "");
+    }
+    return 0;
+}
+#endif /* ZVP_FEAT_VIDEO_META */

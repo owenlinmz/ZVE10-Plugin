@@ -1,40 +1,83 @@
 #include "zvp_runtime.h"
 
+#if ZVP_FEAT_ZOOM_LEVER
+static void record_dial_frame(zvp_runtime_t *rt)
+{
+    uint64_t now = zvp_monotonic_ms();
+    int32_t angle = rt->ui.mode_dial_view.layout.rotation_mdeg;
+    zvp_mode_dial_note_presented(&rt->mode_dial.dial, angle, now);
+
+    zvp_dial_frame_stats_t *stats = &rt->dial_frames;
+    if (!stats->frames || stats->start_ms != rt->mode_dial.rocker_start_ms) {
+        *stats = (zvp_dial_frame_stats_t){
+            .start_ms = rt->mode_dial.rocker_start_ms, .first_ms = now,
+            .last_ms = now, .frames = 1, .last_angle_mdeg = angle,
+        };
+    } else if (stats->last_angle_mdeg != angle) {
+        uint64_t gap = now - stats->last_ms;
+        if (gap > stats->longest_gap_ms) {
+            stats->longest_gap_ms = gap;
+        }
+        if (gap > 66u) ++stats->gaps_over_66ms;
+        stats->last_ms = now;
+        stats->last_angle_mdeg = angle;
+        stats->frames++;
+    }
+}
+#endif
+
 static void lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
 {
     zvp_runtime_t *rt = zvp_runtime_get();
+    bool is_last = lv_display_flush_is_last(disp);
     if (rt && rt->bridge.canvas_ready) {
         int32_t w = area->x2 - area->x1 + 1;
         int32_t h = area->y2 - area->y1 + 1;
         bool rot180 = zvp_input_is_ui_rotated_180(&rt->input);
-        uint64_t t0 = rt->palette.dragging ? zvp_monotonic_ms() : 0u;
+#if ZVP_FEAT_PALETTE
+        bool pal_drag = rt->palette.dragging;
+        uint64_t t0 = pal_drag ? zvp_monotonic_ms() : 0u;
+#endif
+        (void)zvp_bridge_begin_flush(&rt->bridge);
         zvp_bridge_blit_argb8888(&rt->bridge,
                                  area->x1, area->y1,
                                  area->x2, area->y2,
                                  (const uint32_t *)px_map,
                                  w,
                                  rot180);
-        if (rt->palette.dragging) {
+        if (is_last) {
+            zvp_bridge_end_flush(&rt->bridge);
+        }
+#if ZVP_FEAT_PALETTE
+        if (pal_drag) {
             uint32_t bms = (uint32_t)(zvp_monotonic_ms() - t0);
             uint32_t px = (uint32_t)(w * h);
             if (bms > rt->ui.pal_drag_max_blit_ms) rt->ui.pal_drag_max_blit_ms = bms;
             if (px  > rt->ui.pal_drag_max_blit_px) rt->ui.pal_drag_max_blit_px = px;
         }
-        if (lv_display_flush_is_last(disp)) {
-            uint64_t s0 = rt->palette.dragging ? zvp_monotonic_ms() : 0u;
+#else
+        (void)h;
+#endif
+        if (is_last) {
+#if ZVP_FEAT_PALETTE
+            uint64_t s0 = pal_drag ? zvp_monotonic_ms() : 0u;
+#endif
+#if ZVP_FEAT_ZOOM_LEVER
+            if (rt->input.mode_dial_visible && rt->ui.mode_dial_view_ready &&
+                rt->mode_dial.dial.moving) {
+                record_dial_frame(rt);
+            }
+#endif
             zvp_bridge_commit_sprite(&rt->bridge);
-            if (rt->palette.dragging) {
+#if ZVP_FEAT_PALETTE
+            if (pal_drag) {
                 uint32_t sms = (uint32_t)(zvp_monotonic_ms() - s0);
                 if (sms > rt->ui.pal_drag_max_spr_ms) rt->ui.pal_drag_max_spr_ms = sms;
             }
-            static uint32_t s_dirty_logs = 0u;
-            if (s_dirty_logs < 12u && !(w == ZVP_SCREEN_WIDTH && h == 80)) {
-                s_dirty_logs++;
-                zvp_logf("[perf] dirty flush #%u: rect=(%d,%d)-(%d,%d) %dx%d",
-                         (unsigned)s_dirty_logs, (int)area->x1, (int)area->y1,
-                         (int)area->x2, (int)area->y2, (int)w, (int)h);
-            }
+#endif
         }
+    } else if (is_last && rt) {
+        zvp_bridge_end_flush(&rt->bridge);
     }
     lv_display_flush_ready(disp);
 }

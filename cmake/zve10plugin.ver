@@ -15,6 +15,7 @@
     _ZN12InputService11createEventEmh;
     _ZN12InputService13setFlipStatusEbb;
     _ZN12InputService16setViewCoordR180Eb;
+    _ZN14CmnViewExpMode18changeShootingModeEh;
     _ZN2ux6wgtsys12WidgetSystem14postMousePressEhhNS_4core8MsecTimeE;
     _ZN2ux6wgtsys12WidgetSystem13postMouseMoveEhssNS_4core8MsecTimeE;
     _ZN2ux6wgtsys12WidgetSystem16postMouseReleaseEhhNS_4core8MsecTimeE;
@@ -23,6 +24,8 @@
     _ZN20LayoutableWidgetBase12setDispStateEb;
     fopen;
     fopen64;
+    Fsys_Open;
+    Fsys_Remove;
     _ZN11ObjAvbbcCmn10OsalSndMsgEjPKhj;
     _ZN14GlobalAccessor16SetObjCategoryIDEj;
     _ZN14GlobalAccessor13RegistSwBlockEjPv;

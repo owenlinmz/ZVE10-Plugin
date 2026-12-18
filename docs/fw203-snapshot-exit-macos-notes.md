@@ -63,6 +63,12 @@ Use `tools/probe_zve10_runtime.py` for stage, enable and uninstall, as `SKILL.md
 
 On this unit the plugin file and `warm.mode=0` were put in place with short manual commands because of those timeouts, with the owner's explicit approval. That path skips the tool's anchor check, SHA-256 rollback, backup, `/tmp/jiritsu` cleanup and `zvp_boot_guard` reset, so it is not documented here and not recommended. Whether the current `main` probe commands run to completion on a Mac is **not verified**.
 
+### 5.1 Second unit: FW 2.02, probe with USB wait (verified once)
+
+On a second ZV-E10 (Gen 1, FW 2.02, `warm.mode=2`, `warm.ignore_drop=1`, Apple Silicon Mac, English prebuilt) `probe_zve10_runtime.py` now waits on macOS until the camera is back on USB (`ioreg`, PID `0D95` or `0336`) before every `cam.py` call, and asks you to replug the cable if it does not come back within 20 s. With that, `--check`, `--stage-tmp`, `--enable-preload`, `--enable-coldboot` and `--preload-status` ran to completion through the tool, including the kemco backup and SHA-256 readback. Each step needed one to five replugs. Commands were run as `sudo -H uv run ...` in Terminal.app.
+
+A battery pull alone did not leave `snapshot` on this unit. The sequence from section 3 (`image_drop`, power switch off, battery out) did, and the plugin loaded.
+
 ## 6. Success check (verified)
 
 After the final cold boot: `ssboot` `idle`; `cat /proc/cmdline` shows `warm.mode=0` if you enabled cold boot; the plugin library appears in `/proc/<im.elf PID>/maps`; `/log/zve10plugin.log` exists. `im.elf` had `PPid=1` here and the plugin still loaded, so `PPid=1` alone does not mean "not injected" (cf. #37).

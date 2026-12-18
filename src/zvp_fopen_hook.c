@@ -14,9 +14,29 @@ extern void zvp_capture_probe_on_osal(uintptr_t lr, const char *tag,
                                       uint32_t msg_id, const uint8_t *data, uint32_t len);
 #endif
 
+#include "zvp_core.h"
+
+#if ZVP_FEAT_SOUND
 extern bool zvp_sound_has_active_remap(void);
 extern const char *zvp_sound_remap_fopen_path(const char *path);
+#endif
 extern bool zvp_runtime_is_bypassed(void);
+#if ZVP_FEAT_PB_FOCUS
+extern void zvp_pb_focus_note_open(const char *path);
+extern void zvp_pb_focus_note_open_ex(const char *path, int mode);
+extern void zvp_pb_focus_note_remove(const char *path);
+#endif
+extern void zvp_hal_fsys_io_lock(void);
+extern void zvp_hal_fsys_io_unlock(void);
+#if defined(ZVP_FEAT_DOUBLE_EXP) && ZVP_FEAT_DOUBLE_EXP
+extern void zvp_dexp_note_jpg_write(const char *path, int mode);
+#endif
+#if defined(ZVP_FEAT_VIDEO_META) && ZVP_FEAT_VIDEO_META
+extern void zvp_video_meta_note_mp4_write(const char *path, int mode);
+#endif
+#if defined(ZVP_FEAT_FILTER_LOG) && ZVP_FEAT_FILTER_LOG
+extern void zvp_filter_log_note_photo_write(const char *path, int mode);
+#endif
 
 /* 不包含 <stdio.h>，避免 glibc 的 __REDIRECT 将 fopen 改名为 fopen64 */
 typedef void *(*zvp_fn_fopen_t)(const char *path, const char *mode);
@@ -46,6 +66,7 @@ uint32_t zvp_sound_hook_take_resume_reasons(void)
     return (uint32_t)__atomic_exchange_n(&g_zvp_audio_resume_reasons, 0u, __ATOMIC_ACQ_REL);
 }
 
+#if !defined(ZVP_HOST_TEST) && !defined(_WIN32) && ZVP_FEAT_SOUND
 static bool path_has_substr(const char *s, const char *needle)
 {
     if (!s || !needle || !needle[0]) {
@@ -67,11 +88,12 @@ static bool is_sound_diag_path(const char *path)
 {
     return path_has_substr(path, "avsystemsound") || path_has_substr(path, "zvp_slot_");
 }
+#endif
 
 static void log_sound_fopen(const char *tag, const char *path, const char *actual,
                             const char *mode, void *fp)
 {
-#if !defined(ZVP_HOST_TEST) && !defined(_WIN32)
+#if !defined(ZVP_HOST_TEST) && !defined(_WIN32) && ZVP_FEAT_SOUND
     if (__atomic_load_n(&g_fopen_diag_count, __ATOMIC_RELAXED) >= 256u) {
         return;
     }
@@ -120,12 +142,22 @@ void *fopen(const char *path, const char *mode)
     if (zvp_runtime_is_bypassed()) {
         return fn ? fn(path, mode) : NULL;
     }
+#if ZVP_FEAT_SOUND
     bool remap = zvp_sound_has_active_remap();
     const char *actual = remap ? zvp_sound_remap_fopen_path(path) : path;
+#else
+    bool remap = false;
+    const char *actual = path;
+#endif
     void *fp = fn ? fn(actual, mode) : NULL;
     if (remap && path && actual != path && fp != NULL) {
         __atomic_store_n(&g_zvp_pending_adf_load, 1u, __ATOMIC_RELEASE);
     }
+#if ZVP_FEAT_PB_FOCUS
+    if (fp) {
+        zvp_pb_focus_note_open(path);
+    }
+#endif
     log_sound_fopen("fopen", path, actual, mode, fp);
     return fp;
 }
@@ -137,12 +169,22 @@ void *fopen64(const char *path, const char *mode)
     if (zvp_runtime_is_bypassed()) {
         return fn ? fn(path, mode) : NULL;
     }
+#if ZVP_FEAT_SOUND
     bool remap = zvp_sound_has_active_remap();
     const char *actual = remap ? zvp_sound_remap_fopen_path(path) : path;
+#else
+    bool remap = false;
+    const char *actual = path;
+#endif
     void *fp = fn ? fn(actual, mode) : NULL;
     if (remap && path && actual != path && fp != NULL) {
         __atomic_store_n(&g_zvp_pending_adf_load, 1u, __ATOMIC_RELEASE);
     }
+#if ZVP_FEAT_PB_FOCUS
+    if (fp) {
+        zvp_pb_focus_note_open(path);
+    }
+#endif
     log_sound_fopen("fopen64", path, actual, mode, fp);
     return fp;
 }
@@ -363,5 +405,99 @@ int _ZN11ObjAvbbcCmn10OsalSndMsgEjPKhj(void *self, unsigned int msg_id,
     (void)fixed_vol;
     (void)fixed_adf;
 #endif
+    return rc;
+}
+
+/* ============================================================================
+ * Sony InfraFsys 打开钩子：回放时播放器通过 Fsys_Open 读取 JPEG，
+ * 在此记录路径，供回放对焦框模块解析该图的 MakerNote。
+ * 签名由 libInfraFsys.so 反汇编确认：int Fsys_Open(const char *path, int *out_fh, int mode)
+ *
+ * 注意：
+ *  - 本函数导出为全局符号（GLOBAL），插件内部读取 SD 文件时必须用
+ *    dlsym(RTLD_NEXT) 绕过它，否则会重入回放对焦框状态机（见 hal_fsys.c）。
+ *  - 打开 .ARW / .MP4 等非 JPEG 媒体时也会上报，由 zvp_pb_focus 主动清空残留框。
+ * ========================================================================== */
+typedef int (*zvp_fn_fsys_open_t)(const char *path, int *out_fh, int mode);
+typedef int (*zvp_fn_fsys_remove_t)(const char *path);
+
+static void *resolve_fsys_next_sym(const char *name)
+{
+    void *fn = dlsym(RTLD_NEXT, name);
+    if (!fn) {
+        /* RTLD_NEXT 在部分加载顺序下看不到 libInfraFsys，用 NOLOAD 取已有句柄 */
+        void *h = dlopen("libInfraFsys.so", RTLD_LAZY | RTLD_NOLOAD);
+        if (!h) {
+            h = dlopen("/usr/lib/libInfraFsys.so", RTLD_LAZY | RTLD_NOLOAD);
+        }
+        if (h) {
+            fn = dlsym(h, name);
+        }
+    }
+    return fn;
+}
+
+int Fsys_Open(const char *path, int *out_fh, int mode)
+{
+    static zvp_fn_fsys_open_t real_fn = NULL;
+    zvp_fn_fsys_open_t fn = __atomic_load_n(&real_fn, __ATOMIC_ACQUIRE);
+    if (!fn) {
+        fn = (zvp_fn_fsys_open_t)resolve_fsys_next_sym("Fsys_Open");
+        if (fn) {
+            __atomic_store_n(&real_fn, fn, __ATOMIC_RELEASE);
+        }
+    }
+    if (!fn) {
+        return -1;
+    }
+    /* 旁路态（如关机/升级流程）下不介入任何 I/O，直接透传 */
+    if (zvp_runtime_is_bypassed()) {
+        return fn(path, out_fh, mode);
+    }
+    int rc = fn(path, out_fh, mode);
+    if (rc == 0) {
+#if ZVP_FEAT_PB_FOCUS
+        zvp_pb_focus_note_open_ex(path, mode);
+#endif
+#if defined(ZVP_FEAT_DOUBLE_EXP) && ZVP_FEAT_DOUBLE_EXP
+        /* 仅零阻塞原子记录写模式打开的 DCIM 目录 JPG 路径，重活交给后台线程 */
+        zvp_dexp_note_jpg_write(path, mode);
+#endif
+#if defined(ZVP_FEAT_VIDEO_META) && ZVP_FEAT_VIDEO_META
+        /* 零阻塞记录视频片段写路径，供录像停止时生成调色元数据 sidecar */
+        zvp_video_meta_note_mp4_write(path, mode);
+#endif
+#if defined(ZVP_FEAT_FILTER_LOG) && ZVP_FEAT_FILTER_LOG
+        /* 零阻塞记录 DCIM 照片写盘路径，供滤镜记录映射日志与 CSV 输出 */
+        zvp_filter_log_note_photo_write(path, mode);
+#endif
+    }
+    return rc;
+}
+
+/* 拦截索尼删除文件：在加锁前通知回放对焦模块取消待读/清框并设置 300ms 静默窗，
+ * 再与 zvp_hal_read_sd_head() 串行持有 Fsys I/O 互斥锁，防止句柄抢占破坏数据库。 */
+int Fsys_Remove(const char *path)
+{
+    static zvp_fn_fsys_remove_t real_fn = NULL;
+    zvp_fn_fsys_remove_t fn = __atomic_load_n(&real_fn, __ATOMIC_ACQUIRE);
+    if (!fn) {
+        fn = (zvp_fn_fsys_remove_t)resolve_fsys_next_sym("Fsys_Remove");
+        if (fn) {
+            __atomic_store_n(&real_fn, fn, __ATOMIC_RELEASE);
+        }
+    }
+    if (!fn) {
+        return -1;
+    }
+    if (zvp_runtime_is_bypassed()) {
+        return fn(path);
+    }
+#if ZVP_FEAT_PB_FOCUS
+    zvp_pb_focus_note_remove(path);
+#endif
+    zvp_hal_fsys_io_lock();
+    int rc = fn(path);
+    zvp_hal_fsys_io_unlock();
     return rc;
 }

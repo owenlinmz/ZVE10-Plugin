@@ -1,0 +1,133 @@
+#ifndef ZVP_HAL_H
+#define ZVP_HAL_H
+
+#include "zvp_runtime.h"
+
+/* 日志辅助 */
+void zvp_hal_log_msg(const char *msg);
+
+/* 底层内存与模块定位 (hal_phys.c) */
+uintptr_t zvp_hal_find_module_base(const char *soname);
+int       zvp_hal_read_mem(uintptr_t addr, void *out_buf, size_t len);
+int       zvp_hal_write_mem(uintptr_t addr, const void *buf, size_t len);
+int       zvp_hal_phys_read(uint32_t pa, void *out_buf, size_t len);
+int       zvp_hal_phys_write(uint32_t pa, const void *buf, size_t len);
+void      zvp_hal_sleep_ms(uint32_t ms);
+
+/* Sony libbackup / InfraFsys / POSIX 文件桥接 (hal_fsys.c) */
+uint32_t zvp_hal_get_mount_drives(void);
+int      zvp_hal_file_exists(const char *path);
+int      zvp_hal_remove_file(const char *path);
+int      zvp_hal_fsys_get_free_mb(uint32_t *out_free_mb);
+int      zvp_hal_fsys_get_free_mb_drv(int drv_char, uint32_t *out_free_mb);
+int      zvp_hal_read_file(const char *path, void *buf, size_t cap, size_t *out_len);
+int      zvp_hal_atomic_write_file(const char *dir, const char *path, const void *buf, size_t len);
+int      zvp_hal_read_sd_file(const char *path, void *buf, size_t cap, size_t *out_len);
+/* 只读文件头部 cap 字节（不因文件更大而报 -EFBIG），用于解析 JPEG EXIF */
+int      zvp_hal_read_sd_head(const char *path, void *buf, size_t cap, size_t *out_len);
+/* 双重曝光独立目录 I/O（受 zvp_hal_fsys_io_lock 保护，不触碰 DCIM/AVF_INFO） */
+int      zvp_hal_fsys_mkdir(const char *path);
+int      zvp_hal_write_sd_file(const char *dir, const char *path, const void *buf, size_t len);
+int      zvp_hal_append_sd_file_hdr(const char *dir, const char *path,
+                                    const void *hdr, size_t hdr_len,
+                                    const void *data, size_t data_len);
+int      zvp_hal_read_sd_range(const char *path, size_t offset, void *buf, size_t len, size_t *out_len);
+void     zvp_hal_fsys_io_lock(void);
+void     zvp_hal_fsys_io_unlock(void);
+#if ZVP_FEAT_LUT
+int      zvp_hal_scan_sd_bundles(zvp_lut_sd_item_t *out_items, uint32_t max_items, uint32_t *out_count);
+#endif
+#if ZVP_FEAT_POSE_GUIDE
+int      zvp_hal_scan_sd_poses(zvp_pose_sd_item_t *out_items, uint32_t max_items, uint32_t *out_count);
+#endif
+#if ZVP_FEAT_VIDEO_META
+int      zvp_hal_scan_m4root_clips(zvp_clip_baseline_t *io_base,
+                                   char *out_new_stem, size_t stem_cap,
+                                   char *out_dir, size_t dir_cap,
+                                   uint32_t *out_total_clips);
+void     zvp_hal_m4root_baseline_mark(zvp_clip_baseline_t *base, const char *stem);
+#endif
+
+/* Sony Model / Backup / CacheMgr / ViewStatus 统一抽象 (hal_sony_model.c) */
+#define ZVP_SONY_MODEL_DISPLAY        6
+#define ZVP_SONY_MODEL_CAMERA_VIEW    11
+#define ZVP_SONY_MODEL_ZOOMBAR_REC    0x0B
+#define ZVP_SONY_MODEL_FOCAL_PB       0xE9
+
+#define ZVP_SONY_INFO_MANUAL_BRIGHT   10
+#define ZVP_SONY_INFO_AUTO_BRIGHT     11
+#define ZVP_SONY_INFO_OUTDOOR_BRIGHT  31
+#define ZVP_SONY_INFO_FOCUS_DIST      4
+#define ZVP_SONY_INFO_FOCUS_MODE      14
+#define ZVP_SONY_INFO_FOCAL_REC       0x53
+#define ZVP_SONY_INFO_BARZOOM_C_REC   0x8F
+#define ZVP_SONY_INFO_MF_BAR          172
+#define ZVP_SONY_INFO_FOCAL_PB        0xD0A
+
+#define ZVP_SONY_EXEC_MANUAL_BRIGHT   17u
+#define ZVP_SONY_EXEC_AUTO_BRIGHT     18u
+#define ZVP_SONY_EXEC_OUTDOOR_BRIGHT  44u
+#define ZVP_SONY_EXEC_REMOTE_CAP      7u
+#define ZVP_SONY_EXEC_REMOTE_REL      8u
+#define ZVP_SONY_EXEC_FOCUS_MODE      14u
+#define ZVP_SONY_EXEC_WPH_FOCUS_DRV   25u
+
+#define ZVP_SONY_PKEY_MANUAL_LEVEL    0x12006011u
+#define ZVP_SONY_PKEY_OUTDOOR_AUTO    0x12006010u
+#define ZVP_SONY_PKEY_FOCUS_DIST      0x10Au
+#define ZVP_SONY_PKEY_FOCUS_MODE_SET  0x124u
+#define ZVP_SONY_PKEY_FOCUS_MODE_CUR  0x126u
+#define ZVP_SONY_PKEY_WPH_DRV_DIR     0x161u
+#define ZVP_SONY_PKEY_WPH_DRV_VAL     0x162u
+#define ZVP_SONY_PKEY_REMOTE_ACT      0x262u
+#define ZVP_SONY_PKEY_REMOTE_OPT      0x109u
+#define ZVP_SONY_PKEY_MF_BAR          0x37Fu
+#define ZVP_SONY_PKEY_FOCAL_REC       0x24Fu
+#define ZVP_SONY_PKEY_BARZOOM_C_NUMER 0x3CEu
+#define ZVP_SONY_PKEY_BARZOOM_C_DENOM 0x3CFu
+#define ZVP_SONY_PKEY_FOCAL_PB        0x11FFFE36u
+
+#define ZVP_SONY_PARAM_TYPE_INT       1u
+#define ZVP_SONY_PARAM_TYPE_FOCAL_OBJ 6u
+#define ZVP_SONY_CACHE_ITEM_MODE      0x3b8
+#define ZVP_SONY_CACHE_ITEM_LEVEL     0x99
+
+void *zvp_hal_find_sym(const char *sym_name, const char *fallback_so);
+void *zvp_hal_find_next_sym(const char *sym_name);
+int   zvp_hal_backup_read(uint32_t bkid, void *buf);
+int   zvp_hal_backup_write(uint32_t subsys, uint32_t bkid, const void *buf);
+int   zvp_hal_backup_sync_all(void);
+
+bool  zvp_hal_sony_ensure_syms(void);
+bool  zvp_hal_has_widget_get_info(void);
+bool  zvp_hal_has_model_get_info(void);
+void  zvp_hal_cache_update_i(int item_id, int val);
+
+bool  zvp_hal_model_query_int(int model_id, int info_id, unsigned long key, int *out_val);
+bool  zvp_hal_model_query_int_via(bool prefer_widget, int model_id, int info_id,
+                                  unsigned long key_num, unsigned long key_den,
+                                  int *out_rc, uint32_t *out_numer, uint32_t *out_denom);
+bool  zvp_hal_model_query_focal_obj(bool prefer_widget, int model_id, int info_id, unsigned long key,
+                                    int *out_rc, void **out_p, void **out_obj,
+                                    uint8_t *out_valid, uint32_t *out_numer, uint32_t *out_denom);
+int   zvp_hal_model_exec_display_int(unsigned long exec_id, int sample_info_id,
+                                     int fallback_sample_info_id,
+                                     unsigned long key, int val);
+int   zvp_hal_model_exec_ints(bool use_view_mgr,
+                              int model_id,
+                              unsigned long exec_id,
+                              size_t n_pairs,
+                              const unsigned long *keys,
+                              const int *vals,
+                              int *out_native_rc);
+
+int   zvp_hal_still_rec_model_id(void);
+bool  zvp_hal_is_playback_open(void);
+bool  zvp_hal_is_movie_recording(void);
+bool  zvp_hal_is_mr_mode(void);
+int   zvp_hal_mwrap_bk_read(int bkid, void *buf);
+int   zvp_hal_mwrap_bk_write(int bkid, const void *buf);
+int   zvp_hal_bkup_read(int bkid, void *buf);
+int   zvp_hal_bkup_write(int bkid, const void *buf);
+
+#endif /* ZVP_HAL_H */

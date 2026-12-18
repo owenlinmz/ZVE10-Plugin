@@ -5,6 +5,61 @@
 #include <stddef.h>
 #include <stdbool.h>
 
+#ifndef ZVP_FEAT_LUT
+#define ZVP_FEAT_LUT 1
+#endif
+#ifndef ZVP_FEAT_LUT_LEGACY_V1
+#define ZVP_FEAT_LUT_LEGACY_V1 1
+#endif
+#ifndef ZVP_FEAT_COLOR_CAL
+#define ZVP_FEAT_COLOR_CAL 1
+#endif
+#ifndef ZVP_FEAT_NATIVE_TOUCH
+#define ZVP_FEAT_NATIVE_TOUCH 1
+#endif
+#ifndef ZVP_FEAT_PALETTE
+#define ZVP_FEAT_PALETTE 1
+#endif
+#ifndef ZVP_FEAT_ASPECT
+#define ZVP_FEAT_ASPECT 1
+#endif
+#ifndef ZVP_FEAT_PB_FOCUS
+#define ZVP_FEAT_PB_FOCUS 1
+#endif
+#ifndef ZVP_FEAT_HIRES
+#define ZVP_FEAT_HIRES 1
+#endif
+#ifndef ZVP_FEAT_SAFETY_SHUTTER
+#define ZVP_FEAT_SAFETY_SHUTTER 1
+#endif
+#ifndef ZVP_FEAT_FOCUS_BRACKET
+#define ZVP_FEAT_FOCUS_BRACKET 1
+#endif
+#ifndef ZVP_FEAT_FILM_BRACKET
+#define ZVP_FEAT_FILM_BRACKET 1
+#endif
+#ifndef ZVP_FEAT_DOUBLE_EXP
+#define ZVP_FEAT_DOUBLE_EXP 1
+#endif
+#ifndef ZVP_FEAT_POSE_GUIDE
+#define ZVP_FEAT_POSE_GUIDE 1
+#endif
+#ifndef ZVP_FEAT_SOUND
+#define ZVP_FEAT_SOUND 1
+#endif
+#ifndef ZVP_FEAT_ZOOM_LEVER
+#define ZVP_FEAT_ZOOM_LEVER 1
+#endif
+#ifndef ZVP_FEAT_WIFI5G
+#define ZVP_FEAT_WIFI5G 1
+#endif
+#ifndef ZVP_FEAT_VIDEO_META
+#define ZVP_FEAT_VIDEO_META 1
+#endif
+#ifndef ZVP_FEAT_FILTER_LOG
+#define ZVP_FEAT_FILTER_LOG 1
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -112,10 +167,7 @@ int zvp_recovery_restore_backup_vals(const zvp_wifi5g_platform_ops_t *ops,
                                      uint8_t orig_band_menu,
                                      const uint8_t orig_ap_ch_band[2]);
 
-/* 按备份的原厂参数还原变焦拨杆占用的 AEL/C4 Sony Backup 槽位 */
-int zvp_recovery_restore_zoom_backup_vals(const zvp_wifi5g_platform_ops_t *ops,
-                                          bool zoom_bk_captured,
-                                          const uint8_t zoom_bk_orig[4]);
+/* （变焦槽 Backup 恢复与同步接口声明见 zvp_zoom_func_t 定义之后） */
 
 /* 开机 Boot-Loop 防重启看门狗：连续崩溃 >= max_fails 次后自动还原 mode3 并清 preload */
 typedef struct zvp_boot_guard_ops {
@@ -148,6 +200,10 @@ void zvp_boot_guard_mark_healthy(const zvp_boot_guard_ops_t *ops,
  * ========================================================================== */
 
 #define ZVP_C1_LONG_PRESS_MS 500u
+#define ZVP_DIAL_CENTER_HOLD_MS 500u
+typedef enum {
+    ZVP_CENTER_PASS, ZVP_CENTER_CONSUME, ZVP_CENTER_REPLAY, ZVP_CENTER_OPEN
+} zvp_center_action_t;
 
 typedef enum {
     ZVP_C1_MODE_LONG_PRESS = 0,     /* 默认：长按 >=500ms 开关菜单；短按透传给相机原功能 */
@@ -174,40 +230,124 @@ typedef enum {
     ZVP_ACT_TOGGLE_PALETTE = 1 << 15, /* 长按 FN >=500ms 开关调色盘悬浮窗 */
     ZVP_ACT_DEFER_FN       = 1 << 16, /* 长按阈值判别期间暂扣 FN 按下事件 */
     ZVP_ACT_REPLAY_FN      = 1 << 17, /* FN 短按松手时立即回放暂扣的按下事件 */
-    ZVP_ACT_ZOOM_W_REMAP   = 1 << 18, /* 变焦拨杆 W 端映射转发原厂目标功能事件 */
-    ZVP_ACT_ZOOM_T_REMAP   = 1 << 19  /* 变焦拨杆 T 端映射转发原厂目标功能事件 */
+    ZVP_ACT_ZOOM_W_REMAP         = 1 << 18, /* 变焦拨杆 W 端映射转发原厂目标功能事件 */
+    ZVP_ACT_ZOOM_T_REMAP         = 1 << 19, /* 变焦拨杆 T 端映射转发原厂目标功能事件 */
+    ZVP_ACT_CYCLE_SAFETY_SHUTTER = 1 << 20, /* 快捷开关/循环切换自定义安全快门预设 */
+    ZVP_ACT_DEFER_DEL            = 1 << 21, /* 长按阈值判别期间暂扣 DEL 按下事件 */
+    ZVP_ACT_REPLAY_DEL           = 1 << 22, /* DEL 短按松手时立即回放暂扣的按下事件 */
+    ZVP_ACT_TOGGLE_LUT_DRAWER    = 1 << 23, /* 开关独立左滑滤镜抽屉（非菜单快捷入口） */
+    ZVP_ACT_OPEN_LUT_DRAWER      = 1 << 24, /* 打开独立滤镜抽屉（左缘右滑触发） */
+    ZVP_ACT_CLOSE_LUT_DRAWER     = 1 << 25, /* 关闭独立滤镜抽屉（抽屉内左滑/返回键） */
+    /* 虚拟模式拨盘：动作位从 26 起接续到本地既有动作位之后（勿与上游同值复用） */
+    ZVP_ACT_MODE_DIAL_W       = 1 << 26, /* 虚拟模式拨盘：W 端按下/松开边沿（逆时针） */
+    ZVP_ACT_MODE_DIAL_T       = 1 << 27, /* 虚拟模式拨盘：T 端按下/松开边沿（顺时针） */
+    ZVP_ACT_MODE_DIAL_CONFIRM = 1 << 28, /* 拨盘可见时中心键：立即确认 */
+    ZVP_ACT_MODE_DIAL_CANCEL  = 1 << 29, /* 拨盘可见时 MENU / 半按快门：取消 */
+    ZVP_ACT_CYCLE_POSE_GUIDE  = 1 << 30  /* 变焦拨杆快捷开关/循环人像姿势线稿引导 */
 } zvp_input_action_t;
+/* 第 31 位独立宏定义，避免 C11 enum 有符号 int 溢出告警：右缘内滑开关姿势引导 */
+#define ZVP_ACT_TOGGLE_POSE_GUIDE (1u << 31)
 
-/* 变焦拨杆 (W / T) 可配置功能映射列表（已移除 ISO / 驱动模式 / 曝光补偿 / DISP） */
+/* 变焦拨杆 (W / T) 可配置功能映射列表（已移除 ISO / 驱动模式 / 曝光补偿 / DISP）
+ *
+ * 8/9 曾为「虚拟C2 / 虚拟C3」：ZV-E10 活跃 getFuncEvent 表（0xc47258）里根本没有
+ * 0x15010320 / 0x15010350 这两个键，写 Backup 也永远不会产生按键事件，已删除。
+ * 枚举值保留占位，读旧配置时由 zvp_zoom_migrate_removed_func() 回退为原厂默认。 */
 typedef enum zvp_zoom_func {
-    ZVP_ZOOM_FUNC_STOCK      = 0,  /* 原厂默认(变焦) */
-    ZVP_ZOOM_FUNC_EXP_FOCUS  = 1,  /* 放大对焦 */
-    ZVP_ZOOM_FUNC_WB         = 2,  /* 白平衡 */
-    ZVP_ZOOM_FUNC_AEL        = 3,  /* AE锁定 */
-    ZVP_ZOOM_FUNC_AF_MF      = 4,  /* AF·MF切换 */
-    ZVP_ZOOM_FUNC_PEAKING    = 5,  /* 峰值 */
-    ZVP_ZOOM_FUNC_ZEBRA      = 6,  /* 斑马纹 */
-    ZVP_ZOOM_FUNC_EXP_MODE   = 7,  /* 曝光模式P·A·S·M */
-    ZVP_ZOOM_FUNC_VIRTUAL_C2 = 8,  /* 虚拟C2 */
-    ZVP_ZOOM_FUNC_VIRTUAL_C3 = 9,  /* 虚拟C3 */
-    ZVP_ZOOM_FUNC_DISABLE    = 10, /* 变焦拨杆禁用 */
-    ZVP_ZOOM_FUNC_COUNT      = 11
+    ZVP_ZOOM_FUNC_STOCK          = 0,  /* 原厂默认(变焦) */
+    ZVP_ZOOM_FUNC_EXP_FOCUS      = 1,  /* 放大对焦 */
+    ZVP_ZOOM_FUNC_WB             = 2,  /* 白平衡 */
+    ZVP_ZOOM_FUNC_AEL            = 3,  /* AE锁定 */
+    ZVP_ZOOM_FUNC_AF_MF          = 4,  /* AF·MF切换 */
+    ZVP_ZOOM_FUNC_PEAKING        = 5,  /* 峰值 */
+    ZVP_ZOOM_FUNC_ZEBRA          = 6,  /* 斑马纹 */
+    ZVP_ZOOM_FUNC_EXP_MODE       = 7,  /* 已替换：原曝光模式P·A·S·M，读旧配置时自动迁移至虚拟模式拨盘 */
+    ZVP_ZOOM_FUNC_REMOVED_C2     = 8,  /* 已删除：虚拟C2（槽位不存在） */
+    ZVP_ZOOM_FUNC_REMOVED_C3     = 9,  /* 已删除：虚拟C3（槽位不存在） */
+    ZVP_ZOOM_FUNC_DISABLE        = 10, /* 变焦拨杆禁用 */
+    ZVP_ZOOM_FUNC_SAFETY_SHUTTER = 11, /* 安全快门预设切换 */
+    ZVP_ZOOM_FUNC_LUT_DRAWER     = 12, /* 独立滤镜抽屉开关 */
+    /* —— 以下为原厂「自定义操作」高频功能，追加在末尾以保证 zvp_prefs.bin 旧枚举兼容 —— */
+    ZVP_ZOOM_FUNC_ISO            = 13, /* ISO 感光度 */
+    ZVP_ZOOM_FUNC_EXP_COMP       = 14, /* 曝光补偿 */
+    ZVP_ZOOM_FUNC_METERING       = 15, /* 测光模式 */
+    ZVP_ZOOM_FUNC_DRIVE_MODE     = 16, /* 驱动模式 */
+    ZVP_ZOOM_FUNC_CREATIVE_STYLE = 17, /* 创意风格 */
+    ZVP_ZOOM_FUNC_PICTURE_PROFILE = 18, /* 图像配置文件 */
+    ZVP_ZOOM_FUNC_FOCUS_MODE     = 19, /* 对焦模式 */
+    ZVP_ZOOM_FUNC_FOCUS_AREA     = 20, /* 对焦区域 */
+    ZVP_ZOOM_FUNC_FACE_DETECT    = 21, /* 人脸检测/笑脸快门 */
+    ZVP_ZOOM_FUNC_SOFT_SKIN      = 22, /* 柔肤效果 */
+    ZVP_ZOOM_FUNC_PORTRAIT_FRAME = 23, /* 肖像构图 */
+    ZVP_ZOOM_FUNC_LOCK_ON_AF     = 24, /* 对象跟踪 (Lock-on AF) */
+    ZVP_ZOOM_FUNC_MODE_DIAL      = 25, /* 虚拟模式拨盘（可单独绑定 W / T 或两端同时占用，不占原厂键槽） */
+    ZVP_ZOOM_FUNC_POSE_GUIDE     = 26, /* 姿势线稿引导开关/切下一张（纯插件动作，不占原厂键槽） */
+    ZVP_ZOOM_FUNC_COUNT          = 27
 } zvp_zoom_func_t;
+
+/* 存活虚拟槽位数量：槽 0 = C4 (0x150103A0，机身无物理键)，
+ * 槽 1 = VSLOT_B (0x150103B0，镜头 Focus Hold 键 0x0f000004，仅双原厂功能占用时按需启用)。
+ * 严禁使用 0x150104C0（物理 MOVIE 独立录像键）。 */
+#define ZVP_ZOOM_VSLOT_COUNT 2
+
+#define ZVP_ZOOM_BK_PREFS_V2_VERSION 14u
+#define ZVP_ZOOM_BK_V2_MAGIC         0xA7u
+
+typedef struct zvp_zoom_bk_state {
+    uint8_t written_mask;                             /* bit i = 槽 i 当前已被插件改写且记录有效原厂值 */
+    uint8_t orig[ZVP_ZOOM_VSLOT_COUNT * 2];           /* [0/1]=C4 still/movie, [2/3]=VSLOT_B still/movie */
+} zvp_zoom_bk_state_t;
+
+typedef void (*zvp_zoom_before_write_fn)(void *user_data);
 
 typedef struct zvp_zoom_slot_plan {
     uint32_t w_keycode;
     uint32_t t_keycode;
-    bool     use_ael_slot;  /* 0x15010120 (bk 0x01070671 / 0x01071998) */
-    uint8_t  ael_still_fid;
-    uint8_t  ael_movie_fid;
-    bool     use_c4_slot;   /* 0x150103A0 (bk 0x01070C15 / 0x010719A7) */
-    uint8_t  c4_still_fid;
-    uint8_t  c4_movie_fid;
+    uint8_t  vslot_used;                                   /* bit i = 槽 i 被占用 */
+    uint8_t  vslot_still_fid[ZVP_ZOOM_VSLOT_COUNT];
+    uint8_t  vslot_movie_fid[ZVP_ZOOM_VSLOT_COUNT];
 } zvp_zoom_slot_plan_t;
+
+/* 按脏位掩码仅还原实际被插件占用改写过的虚拟槽 Backup 值（未改写槽位零写入） */
+int zvp_recovery_restore_zoom_backup_vals(const zvp_wifi5g_platform_ops_t *ops,
+                                          uint8_t zoom_bk_written_mask,
+                                          const uint8_t zoom_bk_orig[ZVP_ZOOM_VSLOT_COUNT * 2]);
+
+/* 从持久化字段提取变焦槽 Backup 备份态：旧版配置 (<= v13) 或魔数不符一律清零 written_mask */
+void zvp_zoom_load_bk_from_prefs_fields(uint32_t prefs_version,
+                                        uint8_t v2_magic,
+                                        uint8_t v2_written_mask,
+                                        const uint8_t v2_orig[ZVP_ZOOM_VSLOT_COUNT * 2],
+                                        zvp_zoom_bk_state_t *out_state);
+
+/* 按槽位脏位掩码懒捕获并同步变焦拨杆虚拟槽 Backup（未占槽零读取/零写入） */
+int zvp_zoom_sync_slots(const zvp_wifi5g_platform_ops_t *ops,
+                        zvp_zoom_func_t w_func,
+                        zvp_zoom_func_t t_func,
+                        zvp_zoom_bk_state_t *bk_state,
+                        zvp_zoom_before_write_fn before_write_cb,
+                        void *cb_user,
+                        bool *out_prefs_dirty);
+
+typedef struct zvp_mode_dial_lever {
+    bool down;
+    bool owned;
+    bool aux_down;
+    bool aux_owned;
+    bool ccw; /* latch the chosen direction until the release */
+} zvp_mode_dial_lever_t;
 
 typedef struct zvp_input_state {
     zvp_c1_mode_t c1_mode;
     bool menu_visible;
+    bool lut_drawer_open;
+    bool native_ui_open;
+    bool palette_active;
+    bool edge_swipe_enabled;
+    bool pose_edge_swipe_enabled;
+    bool fn_long_enabled;
+    bool skip_sq_enabled;
+    bool lut_ruler_active;
     bool auto_flip;
     bool hw_flipped;
     uint32_t c1_keycode;
@@ -219,16 +359,49 @@ typedef struct zvp_input_state {
     bool zoom_w_is_down;
     bool zoom_t_is_down;
 
+    /* 虚拟模式拨盘输入态（W/T 两侧各自锁存归属，跨上下文变化保持到松开） */
+    bool mode_dial_ready; /* W/T only */
+    bool dial_reverse;
+    bool dial_center_enabled;
+    bool dial_center_ready;
+    bool dial_wheel_active;
+    uint32_t center_hold;
+    uint32_t center_started_ms;
+    zvp_mode_dial_lever_t mode_dial_w;
+    zvp_mode_dial_lever_t mode_dial_t;
+    /* 拨盘浮层可见时接管中心键（确认）与 MENU（取消）；按下被接管后其松开也一并吞掉 */
+    bool mode_dial_visible;
+    /* 确认后拨盘已收起、写入仍在后台进行：中心键与 MENU 继续由拨盘吞掉（两者此时都是空操作），
+     * 不让 MENU 打开原厂菜单而打断写到一半的模式 + PP */
+    bool mode_dial_applying;
+    bool mode_dial_enter_owned;
+    bool mode_dial_menu_owned;
+
+    /* 左缘右滑呼出滤镜抽屉 / 右缘左滑开关姿势引导 / 抽屉内左滑关闭手势跟踪（逻辑坐标系，已随 rot180 换算） */
+    bool    edge_watch_active;
+    uint8_t edge_watch_side; /* 0=左缘(滤镜抽屉), 1=右缘(姿势引导) */
+    bool    edge_swipe_consumed_until_up;
+    bool    drawer_swipe_watch_active;
+    int16_t edge_start_x;
+    int16_t edge_start_y;
+
     /* C1 长按判别状态机 */
     bool c1_is_down;
     bool c1_long_fired;
     bool c1_suppress_aux_up;
     uint64_t c1_press_ms;
 
-    /* FN 长按判别状态机 (>=500ms 开关调色盘，短按回放原厂 Fn 菜单) */
+    /* FN 长按判别状态机 (>=500ms 开关调色盘，短按回放原厂 Fn 菜单，可选双击切换安全快门) */
     bool fn_is_down;
     bool fn_long_fired;
     uint64_t fn_press_ms;
+    uint64_t fn_last_tap_ms;
+
+    /* 安全快门快捷键判别状态 (0=关, 1=短按DEL, 2=长按DEL, 3=双击FN) */
+    uint8_t safety_hotkey;
+    bool del_is_down;
+    bool del_long_fired;
+    uint64_t del_press_ms;
 
     /* 最近触控逻辑坐标 (0..639, 0..479，已根据翻转状态换算) */
     int16_t touch_x;
@@ -244,8 +417,8 @@ typedef struct zvp_input_state {
     bool mini_touch_active;
     bool mini_suppress_release;
 
-    /* 额外的取景悬浮热区（[0]=左下角调色盘浮窗，[1]=快捷滤镜弹出列表） */
-#define ZVP_INPUT_MAX_EXTRA_FLOATS 2u
+    /* 额外的取景悬浮热区（0=调色盘 1=调色盘选择 2=对焦/双曝/胶片HUD 3=预留 4=姿势顶栏 5=姿势底栏 6=姿势多预览图库窗） */
+#define ZVP_INPUT_MAX_EXTRA_FLOATS 7u
     struct {
         bool visible;
         int16_t x;
@@ -258,22 +431,59 @@ typedef struct zvp_input_state {
 void zvp_input_init(zvp_input_state_t *st, uint32_t c1_keycode);
 void zvp_input_set_c1_mode(zvp_input_state_t *st, zvp_c1_mode_t mode);
 void zvp_input_set_zoom_map(zvp_input_state_t *st, zvp_zoom_func_t w_func, zvp_zoom_func_t t_func);
+/* Menu pick for one end. The mode dial always takes both ends; leaving it resets the other end. */
+void zvp_input_select_zoom_func(zvp_input_state_t *st, bool is_w, zvp_zoom_func_t func);
+/* Set eligibility for new lever gestures. An owned press keeps its release. */
+void zvp_input_set_mode_dial_ready(zvp_input_state_t *st, bool ready);
+void zvp_input_set_center_ready(zvp_input_state_t *st, bool ready);
+bool zvp_input_center_pending(const zvp_input_state_t *st);
+zvp_center_action_t zvp_input_center_event(zvp_input_state_t *st, uint32_t event, uint64_t now_ms);
+bool zvp_input_center_tick(zvp_input_state_t *st, uint64_t now_ms);
+bool zvp_input_owns_wheel(const zvp_input_state_t *st, uint32_t keycode);
+/* Signed-speed packet or its FW 2.03 directional createEvent. One pulse, one step. */
+int zvp_input_wheel_step(uint32_t event, int32_t speed);
+/* True for the top control dial (Picture Profile strip), false for the rear wheel. */
+bool zvp_input_dial_is_pp(uint32_t keycode);
+/* Overlay visibility: while visible, ENTER confirms and MENU / half-press cancel. */
+void zvp_input_set_mode_dial_visible(zvp_input_state_t *st, bool visible);
+void zvp_input_set_mode_dial_applying(zvp_input_state_t *st, bool applying);
+void zvp_input_set_safety_hotkey(zvp_input_state_t *st, uint8_t hk);
 void zvp_zoom_build_slot_plan(zvp_zoom_func_t w_func,
                               zvp_zoom_func_t t_func,
                               zvp_zoom_slot_plan_t *out_plan);
 zvp_zoom_func_t zvp_zoom_migrate_v5_func(uint8_t old_v5);
+/* 把已删除的枚举值（虚拟C2=8 / 虚拟C3=9）回退为原厂默认；
+ * 其它合法值原样返回。用于读旧 prefs 与输入状态归一。 */
+zvp_zoom_func_t zvp_zoom_migrate_removed_func(zvp_zoom_func_t func);
+/* 该功能是否可在 UI 中选到（排除已删除的 C2/C3 与越界值） */
+bool zvp_zoom_func_selectable(zvp_zoom_func_t func);
 bool zvp_input_is_zoom_keycode(uint32_t keycode);
 uint32_t zvp_zoom_func_target_keycode(const zvp_input_state_t *st, bool is_w);
 typedef enum {
     ZVP_LABEL_EN = 0,
     ZVP_LABEL_ZH = 1,
-    ZVP_LABEL_VI
+    ZVP_LABEL_VI = 2,
+    ZVP_LABEL_JA = 3,
+    ZVP_LABEL_TH = 4
 } zvp_label_lang_t;
 
 const char *zvp_zoom_func_label(zvp_zoom_func_t func, zvp_label_lang_t lang);
 void zvp_input_set_auto_flip(zvp_input_state_t *st, bool enable);
 void zvp_input_update_flip(zvp_input_state_t *st, bool is_flipped);
 bool zvp_input_is_ui_rotated_180(const zvp_input_state_t *st);
+void zvp_input_set_edge_swipe_enabled(zvp_input_state_t *st, bool enable);
+void zvp_input_set_pose_edge_swipe_enabled(zvp_input_state_t *st, bool enable);
+void zvp_input_set_fn_long_enabled(zvp_input_state_t *st, bool enable);
+void zvp_input_set_skip_sq_enabled(zvp_input_state_t *st, bool enable);
+/* 机顶模式键跳过 S&Q 映射：cur_mode(0=拍照/1=录像/2=S&Q) 在录像态开启跳过时直切拍照(2)并修正 0x01071d27 为 0 */
+uint8_t zvp_input_remap_shooting_mode(bool skip_sq_enabled,
+                                      uint8_t cur_mode,
+                                      uint8_t *out_category_fixup,
+                                      bool *out_need_fixup);
+void zvp_input_set_lut_drawer_open(zvp_input_state_t *st, bool open);
+void zvp_input_set_lut_ruler_active(zvp_input_state_t *st, bool active);
+bool zvp_input_can_open_lut_drawer(const zvp_input_state_t *st);
+bool zvp_input_can_toggle_pose_edge(const zvp_input_state_t *st);
 void zvp_input_set_mini_widget(zvp_input_state_t *st,
                                bool visible,
                                int16_t x,
@@ -326,6 +536,13 @@ static inline bool zvp_is_target_im_exe_path(const char *exe_path)
     return base[0] == 'i' && base[1] == 'm' && base[2] == '.' &&
            base[3] == 'e' && base[4] == 'l' && base[5] == 'f' &&
            base[6] == '\0';
+}
+
+/* 判断路径是否为 Sony PrFILE2 盘符路径（同时兼容 '/' 与 '\\' 分隔符） */
+static inline bool zvp_hal_is_fsys_drive_path(const char *p)
+{
+    return p && (p[0] >= 'A' && p[0] <= 'Z') && p[1] == ':' &&
+           (p[2] == '/' || p[2] == '\\');
 }
 
 /* 全局上下文访问与跨模块桥梁（供 UI、LVGL port 与入口层协调） */

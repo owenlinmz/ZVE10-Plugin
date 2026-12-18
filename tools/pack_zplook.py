@@ -19,9 +19,12 @@ from typing import Any
 
 ZPLOOK_MAGIC = b"ZPLOOK01"
 ZPLOOK_VERSION = 1
-ZPLOOK_MAX_LOOKS = 64
+ZPLOOK_VERSION_V2 = 2
+ZPLOOK_MAX_LOOKS = 72
 ZPLOOK_HEADER_SIZE = 24
 ZPLOOK_ENTRY_SIZE = 2604
+ZPLOOK_ENTRY_SIZE_V2 = 2656
+ZPLOOK_ENTRY_EXT_DYN_CHROMA = 1 << 0
 ZVP_BANK_SIZE = 2640
 
 FLAG_FORCE_LUT_WRITE = 1 << 0
@@ -53,8 +56,8 @@ def validate_recipe(recipe: dict[str, Any]) -> None:
             raise ValueError(f"{side}.mat3x3 越界: {mat}")
         if len(coef) != 8:
             raise ValueError(f"{side}.coef8 长度必须为 8")
-        if any(int(v) < -127 or int(v) > 127 for v in coef[:4]):
-            raise ValueError(f"{side}.coef8[:4] 越界 [-127..127]: {coef[:4]}")
+        if any(int(v) < -255 or int(v) > 255 for v in coef[:4]):
+            raise ValueError(f"{side}.coef8[:4] 越界 [-255..255]: {coef[:4]}")
         if any(int(v) < 0 or int(v) > 255 for v in coef[4:]):
             raise ValueError(f"{side}.coef8[4:] 越界 [0..255]: {coef[4:]}")
 
@@ -73,6 +76,15 @@ def validate_recipe(recipe: dict[str, Any]) -> None:
     words = lut["hw_words_permuted"]
     if len(words) != 405 or any((int(w) & ~0x007F7F7F) != 0 for w in words):
         raise ValueError("lut3d.hw_words_permuted 格式非法")
+
+    dyn_chroma = recipe.get("dyn_chroma")
+    if dyn_chroma is not None:
+        if not isinstance(dyn_chroma, dict):
+            raise ValueError("dyn_chroma 必须为对象")
+        for key, lo, hi in (("d1", -128, 127), ("d2", -128, 127), ("ref_offset", -2048, 2048)):
+            vals = dyn_chroma.get(key)
+            if not isinstance(vals, list) or len(vals) != 8 or any(int(v) < lo or int(v) > hi for v in vals):
+                raise ValueError(f"dyn_chroma.{key} 非法或越界 [{lo}..{hi}]: {vals}")
 
 
 def _extract_hw_fields(recipe: dict[str, Any]) -> dict[str, Any]:
@@ -106,6 +118,15 @@ def _extract_hw_fields(recipe: dict[str, Any]) -> dict[str, Any]:
         "sub1_y96": [int(v) for v in ec["sub1_y96"]],
         "sub0_exps": [int(v) for v in ec["sub0_exps"]],
         "sub1_exps": [int(v) for v in ec["sub1_exps"]],
+        "dyn_chroma": (
+            {
+                "d1": [int(v) for v in recipe["dyn_chroma"]["d1"]],
+                "d2": [int(v) for v in recipe["dyn_chroma"]["d2"]],
+                "ref_offset": [int(v) for v in recipe["dyn_chroma"]["ref_offset"]],
+            }
+            if recipe.get("dyn_chroma") is not None
+            else None
+        ),
     }
 
 
@@ -141,8 +162,11 @@ def pack_zplook_entry(
     name: str,
     short_name: str,
     default_adjust: tuple[int, int, int, int, int, int] = (0, 0, 0, 0, 0, 10),
+    version: int = ZPLOOK_VERSION,
 ) -> bytes:
-    """将单滤镜打包为 2604 字节 ZPLOOK01 条目。"""
+    """将单滤镜打包为 v1 (2604B) 或 v2 (2656B) ZPLOOK01 条目。"""
+    if version not in (ZPLOOK_VERSION, ZPLOOK_VERSION_V2):
+        raise ValueError(f"不支持的 ZPLOOK 条目版本: {version}")
     f = _extract_hw_fields(recipe)
     contrast, saturation, highlights, shadows, fade, strength10 = default_adjust
     if not (
@@ -155,7 +179,8 @@ def pack_zplook_entry(
     ):
         raise ValueError(f"default_adjust 参数越界: {default_adjust}")
 
-    buf = bytearray(ZPLOOK_ENTRY_SIZE)
+    entry_size = ZPLOOK_ENTRY_SIZE_V2 if version == ZPLOOK_VERSION_V2 else ZPLOOK_ENTRY_SIZE
+    buf = bytearray(entry_size)
     buf[0:32] = _pack_fixed_utf8(look_id, 32, "look_id")
     buf[32:96] = _pack_fixed_utf8(name, 64, "name")
     buf[96:104] = _pack_fixed_utf8(short_name, 8, "short_name")
@@ -171,39 +196,96 @@ def pack_zplook_entry(
     struct.pack_into("<96I", buf, 2196, *f["sub1_y96"])
     struct.pack_into("<9B9B2B", buf, 2580, *f["sub0_exps"], *f["sub1_exps"], 0, 0)
 
-    entry_crc = zlib.crc32(buf[:2600]) & 0xFFFFFFFF
-    struct.pack_into("<I", buf, 2600, entry_crc)
+    if version == ZPLOOK_VERSION_V2:
+        dyn = f["dyn_chroma"]
+        if dyn is not None:
+            struct.pack_into("<I", buf, 2600, ZPLOOK_ENTRY_EXT_DYN_CHROMA)
+            struct.pack_into("<8h", buf, 2604, *dyn["d1"])
+            struct.pack_into("<8h", buf, 2620, *dyn["d2"])
+            struct.pack_into("<8h", buf, 2636, *dyn["ref_offset"])
+        else:
+            struct.pack_into("<I", buf, 2600, 0)
+        entry_crc = zlib.crc32(buf[:2652]) & 0xFFFFFFFF
+        struct.pack_into("<I", buf, 2652, entry_crc)
+    else:
+        entry_crc = zlib.crc32(buf[:2600]) & 0xFFFFFFFF
+        struct.pack_into("<I", buf, 2600, entry_crc)
     return bytes(buf)
 
 
-def pack_zplook_bundle(entries_spec: list[dict[str, Any]]) -> bytes:
-    """将多条 {json_path, id, name, short_name, [adjust]} 规格打包为 .zplook 二进制集合包。"""
+def extract_bundle_entry_bytes(bundle_path: Path, look_id: str) -> bytes:
+    """从现有 v1/v2 .zplook 包中按 look_id 精确提取前 2600 字节原生载体，用于零损迁入 v2。"""
+    raw = bundle_path.read_bytes()
+    if len(raw) < ZPLOOK_HEADER_SIZE + 4 or raw[:8] != ZPLOOK_MAGIC:
+        raise ValueError(f"非法的源 zplook 包: {bundle_path}")
+    ver, count, entry_sz, _ = struct.unpack_from("<IIII", raw, 8)
+    if (ver == 1 and entry_sz != ZPLOOK_ENTRY_SIZE) or (ver == 2 and entry_sz != ZPLOOK_ENTRY_SIZE_V2) or ver not in (1, 2):
+        raise ValueError(f"不支持的源 zplook 版本: ver={ver}, entry_sz={entry_sz}")
+    for idx in range(count):
+        off = ZPLOOK_HEADER_SIZE + idx * entry_sz
+        e = raw[off : off + entry_sz]
+        eid = e[:32].split(b"\x00", 1)[0].decode("utf-8")
+        if eid == look_id:
+            if (zlib.crc32(e[:-4]) & 0xFFFFFFFF) != struct.unpack_from("<I", e, entry_sz - 4)[0]:
+                raise ValueError(f"源条目 CRC 校验失败: {look_id} in {bundle_path}")
+            return bytes(e[:2600])
+    raise KeyError(f"源包 {bundle_path} 中未找到条目 {look_id!r}")
+
+
+def pack_zplook_bundle(entries_spec: list[dict[str, Any]], version: int | None = None) -> bytes:
+    """将多条 {json, id, name, short, [adjust]} 或 {migrate_from_bundle, id} 规格打包为 v1/v2 .zplook。"""
     if not (1 <= len(entries_spec) <= ZPLOOK_MAX_LOOKS):
         raise ValueError(f"条目数量必须介于 1..{ZPLOOK_MAX_LOOKS} 之间，当前={len(entries_spec)}")
+    if version is not None and version not in (ZPLOOK_VERSION, ZPLOOK_VERSION_V2):
+        raise ValueError(f"不支持的 ZPLOOK 包版本: {version}")
+
+    loaded: list[tuple[dict[str, Any], dict[str, Any] | None, bytes | None]] = []
+    has_dyn_chroma = False
+    has_raw_migrate = False
+    for item in entries_spec:
+        if "migrate_from_bundle" in item:
+            raw_prefix = extract_bundle_entry_bytes(Path(item["migrate_from_bundle"]), str(item["id"]))
+            has_raw_migrate = True
+            loaded.append((item, None, raw_prefix))
+        else:
+            recipe = json.loads(Path(item["json"]).read_text(encoding="utf-8"))
+            if recipe.get("dyn_chroma") is not None:
+                has_dyn_chroma = True
+            loaded.append((item, recipe, None))
+
+    target_ver = version if version is not None else (ZPLOOK_VERSION_V2 if (has_dyn_chroma or has_raw_migrate) else ZPLOOK_VERSION)
+    target_entry_size = ZPLOOK_ENTRY_SIZE_V2 if target_ver == ZPLOOK_VERSION_V2 else ZPLOOK_ENTRY_SIZE
 
     seen_ids: set[str] = set()
     body = bytearray()
     header = struct.pack(
         "<8sIIII",
         ZPLOOK_MAGIC,
-        ZPLOOK_VERSION,
+        target_ver,
         len(entries_spec),
-        ZPLOOK_ENTRY_SIZE,
+        target_entry_size,
         0,
     )
     assert len(header) == ZPLOOK_HEADER_SIZE
     body.extend(header)
 
-    for item in entries_spec:
+    for item, recipe, raw_prefix in loaded:
         lid = str(item["id"])
         if lid in seen_ids:
             raise ValueError(f"重复 look_id: {lid}")
         seen_ids.add(lid)
-        recipe = json.loads(Path(item["json"]).read_text(encoding="utf-8"))
-        name = str(item.get("name") or recipe.get("name") or lid)
-        short_name = str(item.get("short") or name[:4])
-        adj = tuple(item.get("adjust", [0, 0, 0, 0, 0, 10]))
-        body.extend(pack_zplook_entry(recipe, lid, name, short_name, adj))  # type: ignore[arg-type]
+        if raw_prefix is not None:
+            buf = bytearray(target_entry_size)
+            buf[:2600] = raw_prefix
+            crc_off = target_entry_size - 4
+            struct.pack_into("<I", buf, crc_off, zlib.crc32(buf[:crc_off]) & 0xFFFFFFFF)
+            body.extend(buf)
+        else:
+            assert recipe is not None
+            name = str(item.get("name") or recipe.get("name") or lid)
+            short_name = str(item.get("short") or name[:4])
+            adj = tuple(item.get("adjust", [0, 0, 0, 0, 0, 10]))
+            body.extend(pack_zplook_entry(recipe, lid, name, short_name, adj, version=target_ver))  # type: ignore[arg-type]
 
     bundle_crc = zlib.crc32(body) & 0xFFFFFFFF
     body.extend(struct.pack("<I", bundle_crc))
@@ -221,10 +303,13 @@ def format_c_array(name: str, data: bytes) -> str:
 
 def write_builtins_header(
     default_bytes: bytes,
-    fuji12_bytes: bytes,
-    out_h: Path,
+    fuji12_bytes: bytes | None = None,
+    out_h: Path | None = None,
     arri10_bytes: bytes | None = None,
+    legacy_v1_bytes: bytes | None = None,
 ) -> None:
+    if out_h is None:
+        raise ValueError("out_h 不能为空")
     parts = [
         "#ifndef ZVP_ZPLOOK_BUILTINS_H",
         "#define ZVP_ZPLOOK_BUILTINS_H",
@@ -234,11 +319,13 @@ def write_builtins_header(
         "#include <stddef.h>",
         "",
         format_c_array("g_zvp_zplook_default_blob", default_bytes),
-        "",
-        format_c_array("g_zvp_zplook_fuji12_blob", fuji12_bytes),
     ]
+    if fuji12_bytes is not None:
+        parts.extend(["", format_c_array("g_zvp_zplook_fuji12_blob", fuji12_bytes)])
     if arri10_bytes is not None:
         parts.extend(["", format_c_array("g_zvp_zplook_arri10_blob", arri10_bytes)])
+    if legacy_v1_bytes is not None:
+        parts.extend(["", format_c_array("g_zvp_zplook_legacy_v1_blob", legacy_v1_bytes)])
     parts.extend(["", "#endif /* ZVP_ZPLOOK_BUILTINS_H */", ""])
     out_h.parent.mkdir(parents=True, exist_ok=True)
     out_h.write_text("\n".join(parts), encoding="utf-8", newline="\n")
@@ -256,11 +343,18 @@ def main() -> int:
     p_bnd = sub.add_parser("bundle", help="按清单 JSON 打包 .zplook 集合包")
     p_bnd.add_argument("manifest", type=Path, help="包含 [{json, id, name, short, adjust?}] 列表的清单文件")
     p_bnd.add_argument("--out", type=Path, required=True)
+    p_bnd.add_argument(
+        "--version",
+        choices=("auto", "1", "2"),
+        default="auto",
+        help="ZPLOOK 格式版本（auto=含 dyn_chroma 或迁移条目时自动用 v2）",
+    )
 
-    p_hdr = sub.add_parser("builtins-header", help="根据默认、富士12与阿莱10 .zplook 生成 C 头文件")
+    p_hdr = sub.add_parser("builtins-header", help="根据默认 .zplook 生成 C 头文件（可选附加富士/阿莱/V1经典版）")
     p_hdr.add_argument("--default", type=Path, required=True)
-    p_hdr.add_argument("--fuji12", type=Path, required=True)
+    p_hdr.add_argument("--fuji12", type=Path, default=None)
     p_hdr.add_argument("--arri10", type=Path, default=None)
+    p_hdr.add_argument("--legacy-v1", type=Path, default=None)
     p_hdr.add_argument("--out", type=Path, required=True)
 
     args = parser.parse_args()
@@ -274,20 +368,30 @@ def main() -> int:
 
     if args.cmd == "bundle":
         spec = json.loads(args.manifest.read_text(encoding="utf-8"))
-        blob = pack_zplook_bundle(spec)
+        ver_arg = None if args.version == "auto" else int(args.version)
+        blob = pack_zplook_bundle(spec, version=ver_arg)
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_bytes(blob)
-        print(f"OK packed zplook: {args.out} ({len(spec)} looks, {len(blob)}B)")
+        _, ver_out, _, esz_out, _ = struct.unpack_from("<8sIIII", blob, 0)
+        print(f"OK packed zplook v{ver_out}: {args.out} ({len(spec)} looks, entry={esz_out}B, total={len(blob)}B)")
         return 0
 
     if args.cmd == "builtins-header":
         d_bytes = args.default.read_bytes()
-        f_bytes = args.fuji12.read_bytes()
+        f_bytes = args.fuji12.read_bytes() if args.fuji12 else None
         a_bytes = args.arri10.read_bytes() if args.arri10 else None
-        write_builtins_header(d_bytes, f_bytes, args.out, arri10_bytes=a_bytes)
+        v1_bytes = args.legacy_v1.read_bytes() if args.legacy_v1 else None
+        write_builtins_header(
+            d_bytes,
+            f_bytes,
+            out_h=args.out,
+            arri10_bytes=a_bytes,
+            legacy_v1_bytes=v1_bytes,
+        )
         print(
             f"OK generated C builtins header: {args.out} "
-            f"(def={len(d_bytes)}B, fuji12={len(f_bytes)}B, arri10={len(a_bytes) if a_bytes else 0}B)"
+            f"(def={len(d_bytes)}B, legacy_v1={len(v1_bytes) if v1_bytes else 0}B, "
+            f"fuji12={len(f_bytes) if f_bytes else 0}B, arri10={len(a_bytes) if a_bytes else 0}B)"
         )
         return 0
 

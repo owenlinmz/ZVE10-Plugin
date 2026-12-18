@@ -1,0 +1,267 @@
+name: Custom Plugin Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: "构建预设: CUSTOM(按下方勾选裁剪) / LITE(官方精简版) / FULL(完整版)"
+        type: choice
+        required: true
+        default: "CUSTOM"
+        options:
+          - CUSTOM
+          - LITE
+          - FULL
+      language:
+        description: "界面语言: zh(简体中文) / en(English) / vi(Tiếng Việt) / ja(日本語) / th(ภาษาไทย)"
+        type: choice
+        required: true
+        default: "zh"
+        options:
+          - zh
+          - en
+          - vi
+          - ja
+          - th
+      feat_lut:
+        description: "[滤镜] 色彩滤镜引擎与左滑抽屉 (含 V2 56 款内置滤镜)"
+        type: boolean
+        default: true
+      feat_lut_legacy_v1:
+        description: "[滤镜] 内置 V1 旧版 56 款滤镜包 (依赖 LUT，约占 146 KB)"
+        type: boolean
+        default: true
+      feat_color_cal:
+        description: "[显示] 屏幕校色工作台与 Log/HLG 监看还原"
+        type: boolean
+        default: true
+      feat_native_touch:
+        description: "[操控] 原厂 MENU / Fn 面板 / 回放全触控"
+        type: boolean
+        default: true
+      feat_palette:
+        description: "[显示] 二维调色盘浮窗 + Fn 长按呼出 (依赖 LUT；关闭则 Fn 100% 透传)"
+        type: boolean
+        default: false
+      feat_aspect:
+        description: "[显示] 纵横比构图遮罩工作台"
+        type: boolean
+        default: false
+      feat_pb_focus:
+        description: "[显示] 单张回放自动显示合焦框 (依赖原厂全触控)"
+        type: boolean
+        default: false
+      feat_hires:
+        description: "[影像] 4.9K 超采与全幅合并采样高码率录制"
+        type: boolean
+        default: false
+      feat_safety_shutter:
+        description: "[影像] 自定义最低安全快门"
+        type: boolean
+        default: false
+      feat_focus_bracket:
+        description: "[工具] 自动对焦包围"
+        type: boolean
+        default: false
+      feat_film_bracket:
+        description: "[工具] 胶片模拟包围 (依赖 LUT)"
+        type: boolean
+        default: false
+      feat_double_exp:
+        description: "[工具] 机内双重曝光"
+        type: boolean
+        default: false
+      feat_pose_guide:
+        description: "[显示] 人像姿势线稿引导与右滑开关"
+        type: boolean
+        default: false
+      feat_sound:
+        description: "[工具] 自定义快门音与左上角迷你浮窗"
+        type: boolean
+        default: false
+      feat_zoom_lever:
+        description: "[操控] 变焦拨杆 W/T 重映射与虚拟模式拨盘"
+        type: boolean
+        default: false
+      feat_wifi5g:
+        description: "[系统] 中国区 5GHz Wi-Fi 解锁"
+        type: boolean
+        default: false
+      feat_video_meta:
+        description: "[影像] 录像元数据 Sidecar JSON 输出 (依赖变焦拨杆/PP状态读取)"
+        type: boolean
+        default: false
+      feat_filter_log:
+        description: "[影像] 拍照滤镜记录 ([cap] 日志与 SD 卡 /ZVP/filter_log.csv)"
+        type: boolean
+        default: false
+
+jobs:
+  build:
+    name: Build (${{ inputs.profile }} / ${{ inputs.language }})
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: Init LVGL submodule
+        run: git submodule update --init --depth 1 third_party/lvgl
+
+      - name: Install ARM soft-float toolchain & tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-arm-linux-gnueabi \
+            g++-arm-linux-gnueabi \
+            cmake \
+            ninja-build \
+            python3-pyelftools
+
+      - name: Prepare CMake flags
+        id: flags
+        env:
+          PROFILE: ${{ inputs.profile }}
+          LANG_CODE: ${{ inputs.language }}
+          F_LUT: ${{ inputs.feat_lut }}
+          F_LUT_LEGACY_V1: ${{ inputs.feat_lut_legacy_v1 }}
+          F_COLOR_CAL: ${{ inputs.feat_color_cal }}
+          F_NATIVE_TOUCH: ${{ inputs.feat_native_touch }}
+          F_PALETTE: ${{ inputs.feat_palette }}
+          F_ASPECT: ${{ inputs.feat_aspect }}
+          F_PB_FOCUS: ${{ inputs.feat_pb_focus }}
+          F_HIRES: ${{ inputs.feat_hires }}
+          F_SAFETY_SHUTTER: ${{ inputs.feat_safety_shutter }}
+          F_FOCUS_BRACKET: ${{ inputs.feat_focus_bracket }}
+          F_FILM_BRACKET: ${{ inputs.feat_film_bracket }}
+          F_DOUBLE_EXP: ${{ inputs.feat_double_exp }}
+          F_POSE_GUIDE: ${{ inputs.feat_pose_guide }}
+          F_SOUND: ${{ inputs.feat_sound }}
+          F_ZOOM_LEVER: ${{ inputs.feat_zoom_lever }}
+          F_WIFI5G: ${{ inputs.feat_wifi5g }}
+          F_VIDEO_META: ${{ inputs.feat_video_meta }}
+          F_FILTER_LOG: ${{ inputs.feat_filter_log }}
+        run: |
+          to_onoff() { [ "$1" = "true" ] && echo "ON" || echo "OFF"; }
+
+          LANG_ARGS="-DZVP_LANG_EN=OFF -DZVP_LANG_VI=OFF -DZVP_LANG_JA=OFF -DZVP_LANG_TH=OFF"
+          if [ "$LANG_CODE" = "en" ]; then
+            LANG_ARGS="-DZVP_LANG_EN=ON -DZVP_LANG_VI=OFF -DZVP_LANG_JA=OFF -DZVP_LANG_TH=OFF"
+          elif [ "$LANG_CODE" = "vi" ]; then
+            LANG_ARGS="-DZVP_LANG_EN=OFF -DZVP_LANG_VI=ON -DZVP_LANG_JA=OFF -DZVP_LANG_TH=OFF"
+          elif [ "$LANG_CODE" = "ja" ]; then
+            LANG_ARGS="-DZVP_LANG_EN=OFF -DZVP_LANG_VI=OFF -DZVP_LANG_JA=ON -DZVP_LANG_TH=OFF"
+          elif [ "$LANG_CODE" = "th" ]; then
+            LANG_ARGS="-DZVP_LANG_EN=OFF -DZVP_LANG_VI=OFF -DZVP_LANG_JA=OFF -DZVP_LANG_TH=ON"
+          fi
+
+          FEAT_ARGS=""
+          if [ "$PROFILE" = "CUSTOM" ]; then
+            FEAT_ARGS="$(cat <<EOF
+          -DZVP_FEAT_LUT=$(to_onoff "$F_LUT")
+          -DZVP_FEAT_LUT_LEGACY_V1=$(to_onoff "$F_LUT_LEGACY_V1")
+          -DZVP_FEAT_COLOR_CAL=$(to_onoff "$F_COLOR_CAL")
+          -DZVP_FEAT_NATIVE_TOUCH=$(to_onoff "$F_NATIVE_TOUCH")
+          -DZVP_FEAT_PALETTE=$(to_onoff "$F_PALETTE")
+          -DZVP_FEAT_ASPECT=$(to_onoff "$F_ASPECT")
+          -DZVP_FEAT_PB_FOCUS=$(to_onoff "$F_PB_FOCUS")
+          -DZVP_FEAT_HIRES=$(to_onoff "$F_HIRES")
+          -DZVP_FEAT_SAFETY_SHUTTER=$(to_onoff "$F_SAFETY_SHUTTER")
+          -DZVP_FEAT_FOCUS_BRACKET=$(to_onoff "$F_FOCUS_BRACKET")
+          -DZVP_FEAT_FILM_BRACKET=$(to_onoff "$F_FILM_BRACKET")
+          -DZVP_FEAT_DOUBLE_EXP=$(to_onoff "$F_DOUBLE_EXP")
+          -DZVP_FEAT_POSE_GUIDE=$(to_onoff "$F_POSE_GUIDE")
+          -DZVP_FEAT_SOUND=$(to_onoff "$F_SOUND")
+          -DZVP_FEAT_ZOOM_LEVER=$(to_onoff "$F_ZOOM_LEVER")
+          -DZVP_FEAT_WIFI5G=$(to_onoff "$F_WIFI5G")
+          -DZVP_FEAT_VIDEO_META=$(to_onoff "$F_VIDEO_META")
+          -DZVP_FEAT_FILTER_LOG=$(to_onoff "$F_FILTER_LOG")
+          EOF
+          )"
+            FEAT_ARGS="$(echo "$FEAT_ARGS" | tr '\n' ' ')"
+          fi
+
+          COMMON_ARGS="-DZVP_PROFILE=${PROFILE} ${FEAT_ARGS}"
+          ARM_ARGS="${COMMON_ARGS} ${LANG_ARGS}"
+          SHORT_SHA="$(git rev-parse --short=7 HEAD)"
+
+          echo "common_args=${COMMON_ARGS}" >> "$GITHUB_OUTPUT"
+          echo "arm_args=${ARM_ARGS}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Run host unit tests (ctest)
+        run: |
+          cmake -G Ninja -B build-host -DZVP_BUILD_HOST_TESTS=ON ${{ steps.flags.outputs.common_args }}
+          cmake --build build-host -j"$(nproc)"
+          ctest --test-dir build-host --output-on-failure
+
+      - name: Cross-compile ARM soft-float libzve10plugin.so
+        run: |
+          cmake -G Ninja -B build-arm \
+            -DCMAKE_TOOLCHAIN_FILE=cmake/zve10_arm_soft.cmake \
+            ${{ steps.flags.outputs.arm_args }} | tee cmake-arm-config.log
+          cmake --build build-arm --target zve10plugin -j"$(nproc)"
+
+      - name: Verify ELF / ARMv7 soft-float / GLIBC <= 2.11.2 ABI
+        run: |
+          python3 tools/verify_elf_abi.py build-arm/libzve10plugin.so | tee abi-verify.log
+
+      - name: Package artifact & manifest
+        env:
+          PROFILE: ${{ inputs.profile }}
+          LANG_CODE: ${{ inputs.language }}
+          SHORT_SHA: ${{ steps.flags.outputs.short_sha }}
+        run: |
+          mkdir -p dist
+          cp build-arm/libzve10plugin.so dist/libzve10plugin.so
+          (cd dist && sha256sum libzve10plugin.so > SHA256SUMS.txt)
+
+          SO_BYTES="$(stat -c '%s' dist/libzve10plugin.so)"
+          SO_SHA256="$(awk '{print $1}' dist/SHA256SUMS.txt)"
+          FEAT_LINE="$(grep '\[ZVP\] Profile=' cmake-arm-config.log | tail -n1 || true)"
+
+          cat > dist/build_manifest.txt <<EOF
+          ZVE10-Plugin Custom Build Manifest
+          ==================================
+          Commit:      $(git rev-parse HEAD)
+          Build Time:  $(date -u '+%Y-%m-%d %H:%M:%S UTC')
+          Profile:     ${PROFILE}
+          Language:    ${LANG_CODE}
+          Output File: libzve10plugin.so
+          File Size:   ${SO_BYTES} bytes
+          SHA256:      ${SO_SHA256}
+
+          Resolved Features:
+          ${FEAT_LINE}
+
+          ABI Verification:
+          $(cat abi-verify.log)
+          EOF
+
+          {
+            echo "## ZVE10-Plugin Custom Build Summary"
+            echo ""
+            echo "| Field | Value |"
+            echo "| :--- | :--- |"
+            echo "| **Profile** | \`${PROFILE}\` |"
+            echo "| **Language** | \`${LANG_CODE}\` |"
+            echo "| **Commit** | \`${SHORT_SHA}\` |"
+            echo "| **Size** | \`${SO_BYTES}\` bytes |"
+            echo "| **SHA256** | \`${SO_SHA256}\` |"
+            echo ""
+            echo '```text'
+            echo "${FEAT_LINE}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: zve10-plugin-${{ inputs.profile }}-${{ inputs.language }}-${{ steps.flags.outputs.short_sha }}
+          path: |
+            dist/libzve10plugin.so
+            dist/build_manifest.txt
+            dist/SHA256SUMS.txt
+          retention-days: 30

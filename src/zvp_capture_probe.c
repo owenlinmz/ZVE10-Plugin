@@ -462,7 +462,6 @@ int _ZN13UtilStillSize14CheckStillSizeEPN12MprCtrlStill15_StillSizeTableEN9DefSt
  * ========================================================================== */
 typedef int (*fn_get_still_rec_info_t)(uint8_t *out_info, int *p1, int *p2);
 typedef unsigned long (*fn_encode_still_t)(void *self, uint32_t *param);
-typedef unsigned long (*fn_write_still_t)(void *self, uint8_t *param, uint8_t *info, unsigned long count);
 typedef unsigned long (*fn_make_write_still_t)(void *self, uint8_t *param, uint8_t *info);
 typedef unsigned long (*fn_set_tgt_still_t)(void *self, unsigned long a1, int rec_type, unsigned long a3);
 typedef unsigned long (*fn_set_still_sz_t)(void *self, unsigned long a1, unsigned long *sz_ptr, unsigned long a3);
@@ -514,74 +513,6 @@ unsigned long _ZN5MprIf11EncodeStillEPNS_16EncodeStillParamE(void *self, uint32_
         rec.val_h = (uint16_t)((param[5] >> 16) & 0xFFFFu);
         rec.rc    = (int32_t)rc;
         probe_push(&rec);
-    }
-    return rc;
-}
-
-unsigned long _ZN5MprIf10WriteStillEPNS_15WriteStillParamEPN3MPR9StillInfoEm(void *self, uint8_t *param, uint8_t *info, unsigned long count)
-{
-    static fn_write_still_t real_fn = NULL;
-    fn_write_still_t fn = __atomic_load_n(&real_fn, __ATOMIC_ACQUIRE);
-    if (!fn) {
-        fn = (fn_write_still_t)dlsym(RTLD_NEXT, "_ZN5MprIf10WriteStillEPNS_15WriteStillParamEPN3MPR9StillInfoEm");
-        if (fn) __atomic_store_n(&real_fn, fn, __ATOMIC_RELEASE);
-    }
-    unsigned long rc = fn ? fn(self, param, info, count) : 1ul;
-    if (probe_should_capture()) {
-        zvp_probe_rec_t rec;
-        memset(&rec, 0, sizeof(rec));
-        rec.kind = (uint8_t)ZVP_PROBE_WRITE_STILL;
-        rec.lr   = (uintptr_t)__builtin_return_address(0);
-        rec.u0   = (uint32_t)count;
-        if (param) {
-            memcpy(rec.raw, param, 24u);
-            memcpy(rec.extra, param + 48u, 24u);
-            /* MprIfLog::WriteStill 读 +6,+7,+8 字节及 +12,+16,+20 (u16), +24 (u32) */
-            memcpy(&rec.rec_w, param + 12u, sizeof(uint16_t));
-            memcpy(&rec.rec_h, param + 16u, sizeof(uint16_t));
-            memcpy(&rec.can_w, param + 20u, sizeof(uint16_t));
-            memcpy(&rec.u1,    param + 24u, sizeof(uint32_t));
-        }
-        if (info) {
-            memcpy(&rec.val_w,  info + 0u,  sizeof(uint16_t));
-            memcpy(&rec.val_h,  info + 2u,  sizeof(uint16_t));
-            memcpy(&rec.tgt_w,  info + 4u,  sizeof(uint16_t));
-            memcpy(&rec.tgt_h,  info + 6u,  sizeof(uint16_t));
-            memcpy(&rec.voff_x, info + 8u,  sizeof(uint16_t));
-            memcpy(&rec.voff_y, info + 10u, sizeof(uint16_t));
-            memcpy(&rec.can_h,  info + 12u, sizeof(uint16_t));
-            memcpy(&rec.u2,     info + 16u, sizeof(uint32_t));
-        }
-        rec.rc = (int32_t)rc;
-        probe_push(&rec);
-
-        /* 抓取 StillInfo 中的核心 BufferArea {ptr, size} 描述符（不解引用指针，零崩风险） */
-        if (info) {
-            zvp_probe_rec_t brec;
-            memset(&brec, 0, sizeof(brec));
-            brec.kind = (uint8_t)ZVP_PROBE_STILL_BUFS;
-            brec.lr   = rec.lr;
-            memcpy(&brec.u0, info + 0xC8u, sizeof(uint32_t)); /* item count */
-            memcpy(brec.raw + 0u,  info + 0x08u, 8u);
-            memcpy(brec.raw + 8u,  info + 0x18u, 8u);
-            memcpy(brec.raw + 16u, info + 0xD0u, 8u);
-            memcpy(brec.raw + 24u, info + 0xE0u, 8u);
-            memcpy(brec.raw + 32u, info + 0xF0u, 8u);
-            memcpy(brec.raw + 40u, info + 0x100u, 8u);
-            memcpy(brec.extra + 0u,  info + 0x110u, 8u);
-            memcpy(brec.extra + 8u,  info + 0x120u, 8u);
-            memcpy(brec.extra + 16u, info + 0x130u, 8u);
-            probe_push(&brec);
-
-            zvp_probe_rec_t mrec;
-            memset(&mrec, 0, sizeof(mrec));
-            mrec.kind = (uint8_t)ZVP_PROBE_STILL_META;
-            mrec.lr   = rec.lr;
-            memcpy(&mrec.u0, info + 0xC8u, sizeof(uint32_t));
-            memcpy(mrec.raw,   info + 0x20u, 48u);
-            memcpy(mrec.extra, info + 0x50u, 24u);
-            probe_push(&mrec);
-        }
     }
     return rc;
 }
@@ -1201,6 +1132,86 @@ int osal_snd_sync_direct(unsigned int msg_id, void *msg)
 }
 
 #endif /* ZVP_ENABLE_CAPTURE_PROBE */
+
+/* 写卡完成序列号及其 MprIf::WriteStill 轻量计数钩子常驻编译，供对焦包围等待写卡完成 */
+typedef unsigned long (*fn_write_still_t)(void *self, uint8_t *param, uint8_t *info, unsigned long count);
+static volatile uint32_t s_write_still_seq = 0u;
+
+uint32_t zvp_capture_get_write_still_seq(void)
+{
+    return __atomic_load_n(&s_write_still_seq, __ATOMIC_ACQUIRE);
+}
+
+unsigned long _ZN5MprIf10WriteStillEPNS_15WriteStillParamEPN3MPR9StillInfoEm(void *self, uint8_t *param, uint8_t *info, unsigned long count)
+{
+    static fn_write_still_t real_fn = NULL;
+    fn_write_still_t fn = __atomic_load_n(&real_fn, __ATOMIC_ACQUIRE);
+    if (!fn) {
+        fn = (fn_write_still_t)dlsym(RTLD_NEXT, "_ZN5MprIf10WriteStillEPNS_15WriteStillParamEPN3MPR9StillInfoEm");
+        if (fn) __atomic_store_n(&real_fn, fn, __ATOMIC_RELEASE);
+    }
+    unsigned long rc = fn ? fn(self, param, info, count) : 1ul;
+    __atomic_add_fetch(&s_write_still_seq, 1u, __ATOMIC_RELEASE);
+#if defined(ZVP_ENABLE_CAPTURE_PROBE) && ZVP_ENABLE_CAPTURE_PROBE
+    if (probe_should_capture()) {
+        zvp_probe_rec_t rec;
+        memset(&rec, 0, sizeof(rec));
+        rec.kind = (uint8_t)ZVP_PROBE_WRITE_STILL;
+        rec.lr   = (uintptr_t)__builtin_return_address(0);
+        rec.u0   = (uint32_t)count;
+        if (param) {
+            memcpy(rec.raw, param, 24u);
+            memcpy(rec.extra, param + 48u, 24u);
+            /* MprIfLog::WriteStill 读 +6,+7,+8 字节及 +12,+16,+20 (u16), +24 (u32) */
+            memcpy(&rec.rec_w, param + 12u, sizeof(uint16_t));
+            memcpy(&rec.rec_h, param + 16u, sizeof(uint16_t));
+            memcpy(&rec.can_w, param + 20u, sizeof(uint16_t));
+            memcpy(&rec.u1,    param + 24u, sizeof(uint32_t));
+        }
+        if (info) {
+            memcpy(&rec.val_w,  info + 0u,  sizeof(uint16_t));
+            memcpy(&rec.val_h,  info + 2u,  sizeof(uint16_t));
+            memcpy(&rec.tgt_w,  info + 4u,  sizeof(uint16_t));
+            memcpy(&rec.tgt_h,  info + 6u,  sizeof(uint16_t));
+            memcpy(&rec.voff_x, info + 8u,  sizeof(uint16_t));
+            memcpy(&rec.voff_y, info + 10u, sizeof(uint16_t));
+            memcpy(&rec.can_h,  info + 12u, sizeof(uint16_t));
+            memcpy(&rec.u2,     info + 16u, sizeof(uint32_t));
+        }
+        rec.rc = (int32_t)rc;
+        probe_push(&rec);
+
+        /* 抓取 StillInfo 中的核心 BufferArea {ptr, size} 描述符（不解引用指针，零崩风险） */
+        if (info) {
+            zvp_probe_rec_t brec;
+            memset(&brec, 0, sizeof(brec));
+            brec.kind = (uint8_t)ZVP_PROBE_STILL_BUFS;
+            brec.lr   = rec.lr;
+            memcpy(&brec.u0, info + 0xC8u, sizeof(uint32_t)); /* item count */
+            memcpy(brec.raw + 0u,  info + 0x08u, 8u);
+            memcpy(brec.raw + 8u,  info + 0x18u, 8u);
+            memcpy(brec.raw + 16u, info + 0xD0u, 8u);
+            memcpy(brec.raw + 24u, info + 0xE0u, 8u);
+            memcpy(brec.raw + 32u, info + 0xF0u, 8u);
+            memcpy(brec.raw + 40u, info + 0x100u, 8u);
+            memcpy(brec.extra + 0u,  info + 0x110u, 8u);
+            memcpy(brec.extra + 8u,  info + 0x120u, 8u);
+            memcpy(brec.extra + 16u, info + 0x130u, 8u);
+            probe_push(&brec);
+
+            zvp_probe_rec_t mrec;
+            memset(&mrec, 0, sizeof(mrec));
+            mrec.kind = (uint8_t)ZVP_PROBE_STILL_META;
+            mrec.lr   = rec.lr;
+            memcpy(&mrec.u0, info + 0xC8u, sizeof(uint32_t));
+            memcpy(mrec.raw,   info + 0x20u, 48u);
+            memcpy(mrec.extra, info + 0x50u, 24u);
+            probe_push(&mrec);
+        }
+    }
+#endif
+    return rc;
+}
 
 static uint32_t query_osal_msg_len(uint32_t msg_id, const uint8_t *msg)
 {

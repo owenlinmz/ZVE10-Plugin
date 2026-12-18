@@ -6,32 +6,310 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_STANDARD 14)
 
 option(ZVP_BUILD_HOST_TESTS "构建主机端单元测试" OFF)
+option(ZVP_BUILD_MODE_DIAL_DEMO "Build the LVGL host mode dial demonstration" OFF)
 option(ZVP_LANG_EN "构建英文版 UI 插件" OFF)
 option(ZVP_LANG_VI "Build the Vietnamese UI" OFF)
+option(ZVP_LANG_JA "Build the Japanese UI" OFF)
+option(ZVP_LANG_TH "Build the Thai UI" OFF)
 option(ZVP_ENABLE_CAPTURE_PROBE "启用静态拍照逆向测绘探针 LD_PRELOAD 钩子" OFF)
-if(ZVP_LANG_EN AND ZVP_LANG_VI)
+option(ZVP_ENABLE_RAW14_PATCH "启用 RAW 位深运行期补丁（机械/静音 × 单拍/连拍/包围，仅修改 av-cam RAM）" ON)
+
+# 构建预设：
+#   FULL   - 完整版（默认，全部功能开启；单独传入 -DZVP_FEAT_XXX=OFF 仍生效）
+#   LITE   - 精简版（仅保留必选底座 + 滤镜(V2+V1双包/左滑抽屉/不碰Fn) + 屏幕校色 + 原厂菜单/Fn全触控）
+#   CUSTOM - 自定义裁剪（按各项 ZVP_FEAT_* 布尔选项自由组合，自动校验模块依赖）
+set(ZVP_PROFILE "FULL" CACHE STRING "构建预设: FULL / LITE / CUSTOM")
+set_property(CACHE ZVP_PROFILE PROPERTY STRINGS FULL LITE CUSTOM)
+string(TOUPPER "${ZVP_PROFILE}" ZVP_PROFILE_UPPER)
+if(NOT ZVP_PROFILE_UPPER STREQUAL "FULL" AND
+   NOT ZVP_PROFILE_UPPER STREQUAL "LITE" AND
+   NOT ZVP_PROFILE_UPPER STREQUAL "CUSTOM")
+    message(FATAL_ERROR "无效的 ZVP_PROFILE='${ZVP_PROFILE}'，可选值: FULL / LITE / CUSTOM")
+endif()
+
+option(ZVP_FEAT_LUT "启用色彩滤镜引擎与左滑滤镜抽屉 (含 V2 56 款内置滤镜)" ON)
+option(ZVP_FEAT_LUT_LEGACY_V1 "内置 V1 旧版 56 款滤镜包 (依赖 ZVP_FEAT_LUT，约占 146 KB)" ON)
+option(ZVP_FEAT_COLOR_CAL "启用屏幕校色工作台与监看还原" ON)
+option(ZVP_FEAT_NATIVE_TOUCH "启用原厂菜单与 Fn 面板全触控" ON)
+option(ZVP_FEAT_PALETTE "启用二维调色盘浮窗与 Fn 长按呼出 (依赖 ZVP_FEAT_LUT)" ON)
+option(ZVP_FEAT_ASPECT "启用纵横比遮罩工作台" ON)
+option(ZVP_FEAT_PB_FOCUS "启用回放对焦框叠加 (依赖 ZVP_FEAT_NATIVE_TOUCH)" ON)
+option(ZVP_FEAT_HIRES "启用视频采样与码率增强 (4.9K 超采 / 全幅合并 1080p)" ON)
+option(ZVP_FEAT_SAFETY_SHUTTER "启用自定义安全快门模块" ON)
+option(ZVP_FEAT_FOCUS_BRACKET "启用对焦包围模块" ON)
+option(ZVP_FEAT_FILM_BRACKET "启用胶片模拟包围模块 (依赖 ZVP_FEAT_LUT)" ON)
+option(ZVP_FEAT_DOUBLE_EXP "启用双重曝光模块" ON)
+option(ZVP_FEAT_POSE_GUIDE "启用人像姿势线稿引导模块" ON)
+option(ZVP_FEAT_SOUND "启用自定义快门音与左上角迷你浮窗" ON)
+option(ZVP_FEAT_ZOOM_LEVER "启用变焦拨杆 W/T 重映射与虚拟模式拨盘" ON)
+option(ZVP_FEAT_WIFI5G "启用中国区 5GHz Wi-Fi 解锁模块" ON)
+option(ZVP_FEAT_VIDEO_META "启用录像元数据 Sidecar JSON 输出 (依赖 ZVP_FEAT_ZOOM_LEVER)" ON)
+option(ZVP_FEAT_FILTER_LOG "启用拍照滤镜记录模块 (记录 DSC 文件名与滤镜映射)" ON)
+
+set(ZVP_LANG_COUNT 0)
+foreach(_l IN ITEMS ZVP_LANG_EN ZVP_LANG_VI ZVP_LANG_JA ZVP_LANG_TH)
+    if(${_l})
+        math(EXPR ZVP_LANG_COUNT "${ZVP_LANG_COUNT} + 1")
+    endif()
+endforeach()
+if(ZVP_LANG_COUNT GREATER 1)
     message(FATAL_ERROR "Select only one UI language")
+endif()
+if(ZVP_BUILD_MODE_DIAL_DEMO AND NOT ZVP_BUILD_HOST_TESTS)
+    message(FATAL_ERROR "The mode dial demonstration requires ZVP_BUILD_HOST_TESTS")
+endif()
+
+set(ZVP_ALL_FEATURES
+    LUT
+    LUT_LEGACY_V1
+    COLOR_CAL
+    NATIVE_TOUCH
+    PALETTE
+    ASPECT
+    PB_FOCUS
+    HIRES
+    SAFETY_SHUTTER
+    FOCUS_BRACKET
+    FILM_BRACKET
+    DOUBLE_EXP
+    POSE_GUIDE
+    SOUND
+    ZOOM_LEVER
+    WIFI5G
+    VIDEO_META
+    FILTER_LOG
+)
+
+if(ZVP_PROFILE_UPPER STREQUAL "LITE")
+    # 精简版锁定规格：底座 + 滤镜(V2+V1双包、仅左滑抽屉、不碰 Fn 物理键) + 屏幕校色 + 原厂菜单/Fn触控
+    foreach(_f IN LISTS ZVP_ALL_FEATURES)
+        set(ZVP_EFF_FEAT_${_f} OFF)
+    endforeach()
+    set(ZVP_EFF_FEAT_LUT ON)
+    set(ZVP_EFF_FEAT_LUT_LEGACY_V1 ON)
+    set(ZVP_EFF_FEAT_COLOR_CAL ON)
+    set(ZVP_EFF_FEAT_NATIVE_TOUCH ON)
+    set(ZVP_EFF_RAW14_PATCH OFF)
+else()
+    foreach(_f IN LISTS ZVP_ALL_FEATURES)
+        if(ZVP_FEAT_${_f})
+            set(ZVP_EFF_FEAT_${_f} ON)
+        else()
+            set(ZVP_EFF_FEAT_${_f} OFF)
+        endif()
+    endforeach()
+    set(ZVP_EFF_RAW14_PATCH ${ZVP_ENABLE_RAW14_PATCH})
+endif()
+
+# 自动模块依赖收敛（防止无效组合导致编译/链接失败）
+if(NOT ZVP_EFF_FEAT_LUT)
+    if(ZVP_EFF_FEAT_LUT_LEGACY_V1)
+        message(STATUS "[ZVP] ZVP_FEAT_LUT=OFF -> 自动关闭 ZVP_FEAT_LUT_LEGACY_V1")
+        set(ZVP_EFF_FEAT_LUT_LEGACY_V1 OFF)
+    endif()
+    if(ZVP_EFF_FEAT_PALETTE)
+        message(STATUS "[ZVP] ZVP_FEAT_LUT=OFF -> 自动关闭 ZVP_FEAT_PALETTE")
+        set(ZVP_EFF_FEAT_PALETTE OFF)
+    endif()
+    if(ZVP_EFF_FEAT_FILM_BRACKET)
+        message(STATUS "[ZVP] ZVP_FEAT_LUT=OFF -> 自动关闭 ZVP_FEAT_FILM_BRACKET")
+        set(ZVP_EFF_FEAT_FILM_BRACKET OFF)
+    endif()
+    if(ZVP_EFF_FEAT_FILTER_LOG)
+        message(STATUS "[ZVP] ZVP_FEAT_LUT=OFF -> 自动关闭 ZVP_FEAT_FILTER_LOG")
+        set(ZVP_EFF_FEAT_FILTER_LOG OFF)
+    endif()
+endif()
+if(NOT ZVP_EFF_FEAT_NATIVE_TOUCH AND ZVP_EFF_FEAT_PB_FOCUS)
+    message(STATUS "[ZVP] ZVP_FEAT_NATIVE_TOUCH=OFF -> 自动关闭 ZVP_FEAT_PB_FOCUS")
+    set(ZVP_EFF_FEAT_PB_FOCUS OFF)
+endif()
+if(NOT ZVP_EFF_FEAT_ZOOM_LEVER AND ZVP_EFF_FEAT_VIDEO_META)
+    message(STATUS "[ZVP] ZVP_FEAT_ZOOM_LEVER=OFF -> 自动关闭 ZVP_FEAT_VIDEO_META (依赖 PP/WB/拍摄状态读取)")
+    set(ZVP_EFF_FEAT_VIDEO_META OFF)
+endif()
+
+set(ZVP_FEAT_DEFS "")
+set(ZVP_ENABLED_FEAT_LIST "")
+set(ZVP_DISABLED_FEAT_LIST "")
+foreach(_f IN LISTS ZVP_ALL_FEATURES)
+    if(ZVP_EFF_FEAT_${_f})
+        list(APPEND ZVP_FEAT_DEFS "ZVP_FEAT_${_f}=1")
+        list(APPEND ZVP_ENABLED_FEAT_LIST "${_f}")
+    else()
+        list(APPEND ZVP_FEAT_DEFS "ZVP_FEAT_${_f}=0")
+        list(APPEND ZVP_DISABLED_FEAT_LIST "${_f}")
+    endif()
+endforeach()
+message(STATUS "[ZVP] Profile=${ZVP_PROFILE_UPPER} Enabled=[${ZVP_ENABLED_FEAT_LIST}] Disabled=[${ZVP_DISABLED_FEAT_LIST}]")
+
+# 复用 third_party/lvgl/src/libs/tjpgd（ChaN TJpgDec）：
+# 源码不修改子模块，在构建目录生成一份启用 1/1..1/8 原生缩放的配置副本。
+set(ZVP_TJPGD_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lvgl/src/libs/tjpgd")
+set(ZVP_TJPGD_GEN_DIR "${CMAKE_CURRENT_BINARY_DIR}/zvp_tjpgd")
+set(ZVP_TJPGD_SOURCES "")
+if(ZVP_EFF_FEAT_DOUBLE_EXP OR ZVP_EFF_FEAT_POSE_GUIDE)
+    file(MAKE_DIRECTORY "${ZVP_TJPGD_GEN_DIR}")
+    configure_file("${ZVP_TJPGD_SRC_DIR}/tjpgd.c" "${ZVP_TJPGD_GEN_DIR}/tjpgd.c" COPYONLY)
+    file(READ "${ZVP_TJPGD_SRC_DIR}/tjpgd.h" ZVP_TJPGD_H_RAW)
+    string(REPLACE "#include \"../../lv_conf_internal.h\"" "#ifndef LV_USE_TJPGD\n#define LV_USE_TJPGD 1\n#endif" ZVP_TJPGD_H_OUT "${ZVP_TJPGD_H_RAW}")
+    file(WRITE "${ZVP_TJPGD_GEN_DIR}/tjpgd.h" "${ZVP_TJPGD_H_OUT}")
+    file(READ "${ZVP_TJPGD_SRC_DIR}/tjpgdcnf.h" ZVP_TJPGD_CNF_RAW)
+    string(REPLACE "#define JD_USE_SCALE    0" "#define JD_USE_SCALE    1" ZVP_TJPGD_CNF_OUT "${ZVP_TJPGD_CNF_RAW}")
+    file(WRITE "${ZVP_TJPGD_GEN_DIR}/tjpgdcnf.h" "${ZVP_TJPGD_CNF_OUT}")
+    set(ZVP_TJPGD_SOURCES "${ZVP_TJPGD_GEN_DIR}/tjpgd.c")
+endif()
+
+# 复用 third_party/lvgl/src/libs/lodepng（LodePNG, zlib 许可）：
+# 源码不修改子模块，在构建目录生成仅含解码器、无 LVGL 依赖的配置副本供姿势引导直读 SD 散放 PNG。
+set(ZVP_LODEPNG_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lvgl/src/libs/lodepng")
+set(ZVP_LODEPNG_GEN_DIR "${CMAKE_CURRENT_BINARY_DIR}/zvp_lodepng")
+set(ZVP_LODEPNG_SOURCES "")
+if(ZVP_EFF_FEAT_POSE_GUIDE)
+    file(MAKE_DIRECTORY "${ZVP_LODEPNG_GEN_DIR}")
+    file(WRITE "${ZVP_LODEPNG_GEN_DIR}/zvp_lodepng_shim.h"
+"#ifndef ZVP_LODEPNG_SHIM_H
+#define ZVP_LODEPNG_SHIM_H
+#include <stddef.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#ifndef LV_USE_LODEPNG
+#define LV_USE_LODEPNG 1
+#endif
+#define LV_ATTRIBUTE_EXTERN_DATA
+#define LV_STDDEF_INCLUDE <stddef.h>
+#define LODEPNG_NO_COMPILE_DISK
+#define LODEPNG_NO_COMPILE_ENCODER
+#define LODEPNG_NO_COMPILE_ANCILLARY_CHUNKS
+#define LODEPNG_NO_COMPILE_ERROR_TEXT
+#define LODEPNG_NO_COMPILE_CPP
+#define LODEPNG_MAX_ALLOC (16u * 1024u * 1024u)
+#define lv_malloc(sz)       malloc(sz)
+#define lv_realloc(p, sz)   realloc((p), (sz))
+#define lv_free(p)          free(p)
+#define lv_memcpy(d, s, n)  memcpy((d), (s), (n))
+#define lv_memset(d, v, n)  memset((d), (v), (n))
+typedef struct zvp_lp_buf {
+    unsigned char *data;
+    size_t data_size;
+} zvp_lp_buf_t;
+#define lv_draw_buf_t zvp_lp_buf_t
+#define LV_COLOR_FORMAT_ARGB8888 0
+static inline zvp_lp_buf_t *zvp_lp_buf_create(void *h, unsigned w, unsigned hp, int cf, unsigned stride)
+{
+    (void)h; (void)cf;
+    if (w == 0u || hp == 0u || w > 4096u || hp > 4096u) return NULL;
+    if ((uint64_t)w * (uint64_t)hp > 4000000ULL) return NULL;
+    size_t bytes = (size_t)stride * (size_t)hp;
+    if (bytes == 0u || bytes > LODEPNG_MAX_ALLOC) return NULL;
+    zvp_lp_buf_t *b = (zvp_lp_buf_t *)malloc(sizeof(*b));
+    if (!b) return NULL;
+    b->data = (unsigned char *)malloc(bytes);
+    if (!b->data) { free(b); return NULL; }
+    b->data_size = bytes;
+    return b;
+}
+static inline void zvp_lp_buf_destroy(zvp_lp_buf_t *b)
+{
+    if (!b) return;
+    free(b->data);
+    free(b);
+}
+#define lv_draw_buf_create_ex(h, w, hp, cf, st)   zvp_lp_buf_create((h), (w), (hp), (cf), (st))
+#define lv_draw_buf_create_user(h, w, hp, cf, st) zvp_lp_buf_create((h), (w), (hp), (cf), (st))
+#define lv_draw_buf_destroy(b)                    zvp_lp_buf_destroy(b)
+#endif
+")
+    file(READ "${ZVP_LODEPNG_SRC_DIR}/lodepng.h" ZVP_LODEPNG_H_RAW)
+    string(REPLACE "#include \"../../../lvgl.h\"" "#include \"zvp_lodepng_shim.h\"" ZVP_LODEPNG_H_OUT "${ZVP_LODEPNG_H_RAW}")
+    file(WRITE "${ZVP_LODEPNG_GEN_DIR}/lodepng.h" "${ZVP_LODEPNG_H_OUT}")
+    file(READ "${ZVP_LODEPNG_SRC_DIR}/lodepng.c" ZVP_LODEPNG_C_RAW)
+    string(REPLACE "#include \"../../core/lv_global.h\"" "/* standalone build */" ZVP_LODEPNG_C_OUT "${ZVP_LODEPNG_C_RAW}")
+    string(REPLACE "#define image_cache_draw_buf_handlers &(LV_GLOBAL_DEFAULT()->image_cache_draw_buf_handlers)" "#define image_cache_draw_buf_handlers NULL" ZVP_LODEPNG_C_OUT "${ZVP_LODEPNG_C_OUT}")
+    file(WRITE "${ZVP_LODEPNG_GEN_DIR}/lodepng.c" "${ZVP_LODEPNG_C_OUT}")
+    set(ZVP_LODEPNG_SOURCES "${ZVP_LODEPNG_GEN_DIR}/lodepng.c")
+    set_source_files_properties("${ZVP_LODEPNG_GEN_DIR}/lodepng.c" PROPERTIES
+        COMPILE_OPTIONS "-Wno-unused-function;-Wno-sign-compare;-Wno-type-limits;-Wno-unused-parameter;-Wno-implicit-fallthrough")
 endif()
 
 # 与宿主单元测试共享的纯 C 逻辑源文件（无相机平台强耦合）
 set(ZVP_LOGIC_SOURCES
     src/zvp_gate.c
-    src/zvp_wifi5g.c
     src/zvp_recovery.c
     src/zvp_input_hook.c
-    src/zvp_sound.c
-    src/zvp_aspect.c
-    src/zvp_craw.c
-    src/zvp_hires.c
-    src/zvp_opengate.c
-    src/zvp_lut.c
-    src/zvp_color_cal.c
-    src/zvp_palette.c
-    src/zvp_menu_touch.c
+)
+if(ZVP_EFF_FEAT_WIFI5G)
+    list(APPEND ZVP_LOGIC_SOURCES src/zvp_wifi5g.c)
+endif()
+if(ZVP_EFF_FEAT_SOUND)
+    list(APPEND ZVP_LOGIC_SOURCES src/zvp_sound.c)
+endif()
+if(ZVP_EFF_FEAT_ASPECT)
+    list(APPEND ZVP_LOGIC_SOURCES src/zvp_aspect.c)
+endif()
+if(ZVP_EFF_FEAT_HIRES)
+    list(APPEND ZVP_LOGIC_SOURCES src/zvp_hires.c src/zvp_opengate.c)
+endif()
+if(ZVP_EFF_FEAT_LUT)
+    list(APPEND ZVP_LOGIC_SOURCES src/zvp_lut.c)
+endif()
+if(ZVP_EFF_FEAT_COLOR_CAL)
+    list(APPEND ZVP_LOGIC_SOURCES src/zvp_color_cal.c)
+endif()
+if(ZVP_EFF_FEAT_PALETTE)
+    list(APPEND ZVP_LOGIC_SOURCES src/zvp_palette.c)
+endif()
+if(ZVP_EFF_FEAT_NATIVE_TOUCH)
+    list(APPEND ZVP_LOGIC_SOURCES src/zvp_menu_touch.c)
+endif()
+if(ZVP_EFF_FEAT_PB_FOCUS)
+    list(APPEND ZVP_LOGIC_SOURCES src/zvp_pb_focus.c)
+endif()
+if(ZVP_EFF_FEAT_SAFETY_SHUTTER)
+    list(APPEND ZVP_LOGIC_SOURCES src/zvp_safety_shutter.c)
+endif()
+if(ZVP_EFF_FEAT_FOCUS_BRACKET)
+    list(APPEND ZVP_LOGIC_SOURCES src/zvp_focus_bracket.c)
+endif()
+if(ZVP_EFF_FEAT_FILM_BRACKET)
+    list(APPEND ZVP_LOGIC_SOURCES src/zvp_film_bracket.c)
+endif()
+if(ZVP_EFF_FEAT_DOUBLE_EXP)
+    list(APPEND ZVP_LOGIC_SOURCES src/zvp_double_exp.c)
+endif()
+if(ZVP_EFF_FEAT_POSE_GUIDE)
+    list(APPEND ZVP_LOGIC_SOURCES src/zvp_pose.c)
+endif()
+if(ZVP_EFF_FEAT_FILTER_LOG)
+    list(APPEND ZVP_LOGIC_SOURCES src/zvp_filter_log.c)
+endif()
+if(ZVP_TJPGD_SOURCES)
+    list(APPEND ZVP_LOGIC_SOURCES ${ZVP_TJPGD_SOURCES})
+endif()
+if(ZVP_LODEPNG_SOURCES)
+    list(APPEND ZVP_LOGIC_SOURCES ${ZVP_LODEPNG_SOURCES})
+endif()
+
+set(ZVP_RAW14_PATCH_SOURCES "")
+if(ZVP_EFF_RAW14_PATCH)
+    set(ZVP_RAW14_PATCH_SOURCES src/zvp_raw14_patch.c)
+endif()
+
+# Virtual mode dial: pure state machine, layout and stock-model driver (host-testable)
+set(ZVP_MODE_DIAL_SOURCES
+    src/zvp_mode_dial.c
+    src/zvp_mode_dial_layout.c
+    src/zvp_mode_dial_driver.c
+)
+# LVGL view and glyph subsets (camera plugin and host demo).
+# zvp_dial_fonts.c: tools/gen_dial_font.py, Roboto Condensed (SIL OFL 1.1).
+set(ZVP_MODE_DIAL_VIEW_SOURCES
+    src/zvp_mode_dial_view.c
+    src/zvp_dial_fonts.c
 )
 
-# 相机端完整运行时注入库 libzve10plugin.so（仅在完整构建时编译 LVGL）
-if(NOT ZVP_BUILD_HOST_TESTS)
+if(NOT ZVP_BUILD_HOST_TESTS OR ZVP_BUILD_MODE_DIAL_DEMO)
     set(LV_CONF_PATH "${CMAKE_CURRENT_SOURCE_DIR}/lv_conf.h" CACHE PATH "" FORCE)
     set(LV_CONF_BUILD_DISABLE_THORVG_INTERNAL ON CACHE BOOL "" FORCE)
     set(LV_CONF_BUILD_DISABLE_EXAMPLES ON CACHE BOOL "" FORCE)
@@ -42,7 +320,10 @@ if(NOT ZVP_BUILD_HOST_TESTS)
         message(FATAL_ERROR "未找到 third_party/lvgl 源码，请先在仓库根目录运行: git submodule update --init --recursive")
     endif()
     add_subdirectory(third_party/lvgl)
+endif()
 
+# 相机端完整运行时注入库 libzve10plugin.so
+if(NOT ZVP_BUILD_HOST_TESTS)
     target_compile_options(lvgl PRIVATE
         -fPIC
         -Os
@@ -67,8 +348,27 @@ if(NOT ZVP_BUILD_HOST_TESTS)
         -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/cmake/dl_stub.ver
     )
 
+    # 编译期构造 GLIBC_2.4 libm.so.6 符号归属桩，防止新工具链将 sqrtf 绑定至 GLIBC_2.43
+    add_library(zvp_m_stub SHARED cmake/m_stub.c)
+    set_target_properties(zvp_m_stub PROPERTIES
+        OUTPUT_NAME "m"
+        SOVERSION "6"
+        VERSION "6"
+        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/stub"
+        NO_SONAME OFF
+    )
+    target_link_options(zvp_m_stub PRIVATE
+        -nostdlib
+        -Wl,--soname,libm.so.6
+        -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/cmake/m_stub.ver
+    )
+
     if(ZVP_LANG_VI)
         set(ZVP_FONT_LANG vi)
+    elseif(ZVP_LANG_JA)
+        set(ZVP_FONT_LANG ja)
+    elseif(ZVP_LANG_TH)
+        set(ZVP_FONT_LANG th)
     elseif(ZVP_LANG_EN)
         set(ZVP_FONT_LANG en)
     else()
@@ -80,36 +380,122 @@ if(NOT ZVP_BUILD_HOST_TESTS)
         src/zvp_font_${ZVP_FONT_LANG}18.c
     )
 
+    set(ZVP_ASM_FEATURE_SOURCES "")
+    if(ZVP_EFF_FEAT_NATIVE_TOUCH)
+        list(APPEND ZVP_ASM_FEATURE_SOURCES src/zvp_mtf_trampoline.S)
+    endif()
+    if(ZVP_EFF_FEAT_HIRES)
+        list(APPEND ZVP_ASM_FEATURE_SOURCES src/zvp_hires_trampoline.S)
+    endif()
+    if(ZVP_EFF_FEAT_PB_FOCUS)
+        list(APPEND ZVP_ASM_FEATURE_SOURCES src/zvp_e49750_trampoline.S)
+    endif()
+
+    set(ZVP_DIAL_FEATURE_SOURCES "")
+    if(ZVP_EFF_FEAT_ZOOM_LEVER)
+        list(APPEND ZVP_DIAL_FEATURE_SOURCES ${ZVP_MODE_DIAL_SOURCES} ${ZVP_MODE_DIAL_VIEW_SOURCES})
+    endif()
+
+    set(ZVP_UI_FEATURE_SOURCES "")
+    if(ZVP_EFF_FEAT_LUT)
+        list(APPEND ZVP_UI_FEATURE_SOURCES src/ui/overlay_lut_drawer.c)
+    endif()
+    if(ZVP_EFF_FEAT_COLOR_CAL OR ZVP_EFF_FEAT_ASPECT OR ZVP_EFF_FEAT_POSE_GUIDE OR ZVP_EFF_FEAT_PALETTE OR ZVP_EFF_FEAT_PB_FOCUS)
+        list(APPEND ZVP_UI_FEATURE_SOURCES src/ui/page_color_cal.c)
+    endif()
+    if(ZVP_EFF_FEAT_HIRES OR ZVP_EFF_FEAT_SAFETY_SHUTTER OR ZVP_EFF_FEAT_VIDEO_META OR ZVP_EFF_FEAT_FILTER_LOG OR ZVP_EFF_RAW14_PATCH)
+        list(APPEND ZVP_UI_FEATURE_SOURCES src/ui/page_hires.c)
+    endif()
+    if(ZVP_EFF_FEAT_FOCUS_BRACKET OR ZVP_EFF_FEAT_FILM_BRACKET OR ZVP_EFF_FEAT_DOUBLE_EXP OR ZVP_EFF_FEAT_SOUND)
+        list(APPEND ZVP_UI_FEATURE_SOURCES src/ui/page_sound.c)
+    endif()
+    if(ZVP_EFF_FEAT_ASPECT)
+        list(APPEND ZVP_UI_FEATURE_SOURCES src/ui/page_aspect.c)
+    endif()
+    if(ZVP_EFF_FEAT_PALETTE)
+        list(APPEND ZVP_UI_FEATURE_SOURCES src/ui/overlay_palette.c)
+    endif()
+    if(ZVP_EFF_FEAT_SOUND)
+        list(APPEND ZVP_UI_FEATURE_SOURCES src/ui/overlay_mini_shutter.c)
+    endif()
+    if(ZVP_EFF_FEAT_PB_FOCUS)
+        list(APPEND ZVP_UI_FEATURE_SOURCES src/ui/overlay_pb_focus.c)
+    endif()
+    if(ZVP_EFF_FEAT_SAFETY_SHUTTER)
+        list(APPEND ZVP_UI_FEATURE_SOURCES src/ui/page_safety.c)
+    endif()
+    if(ZVP_EFF_FEAT_FOCUS_BRACKET)
+        list(APPEND ZVP_UI_FEATURE_SOURCES src/ui/page_focus_bracket.c)
+    endif()
+    if(ZVP_EFF_FEAT_FILM_BRACKET)
+        list(APPEND ZVP_UI_FEATURE_SOURCES src/ui/page_film_bracket.c)
+    endif()
+    if(ZVP_EFF_FEAT_DOUBLE_EXP)
+        list(APPEND ZVP_UI_FEATURE_SOURCES src/ui/page_double_exp.c)
+    endif()
+    if(ZVP_EFF_FEAT_POSE_GUIDE)
+        list(APPEND ZVP_UI_FEATURE_SOURCES src/ui/page_pose.c)
+    endif()
+
     add_library(zve10plugin SHARED
         ${ZVP_LOGIC_SOURCES}
-        src/zvp_mtf_trampoline.S
-        src/zvp_hires_trampoline.S
+        ${ZVP_DIAL_FEATURE_SOURCES}
+        ${ZVP_ASM_FEATURE_SOURCES}
         ${ZVP_FONT_SOURCES}
+        src/hal/hal_log.c
+        src/hal/hal_phys.c
+        src/hal/hal_fsys.c
+        src/hal/hal_sony_model.c
+        src/hal/hal_canvas.c
         src/zvp_native_bridge.c
         src/zvp_lvgl_port.c
-        src/zvp_ui.c
+        src/ui/zvp_ui_widgets.c
+        src/ui/zvp_ui_shell.c
+        src/ui/page_zoom_lever.c
+        src/ui/overlay_status.c
+        ${ZVP_UI_FEATURE_SOURCES}
+        src/ui/page_settings.c
         src/zvp_fopen_hook.c
         src/zvp_capture_probe.c
+        ${ZVP_RAW14_PATCH_SOURCES}
+        src/zvp_modules.c
+        src/zvp_video_meta.c
+        src/zvp_temp.c
         src/zvp_entry.c
     )
 
+    target_compile_definitions(zve10plugin PRIVATE ${ZVP_FEAT_DEFS})
+
     if(ZVP_LANG_VI)
         target_compile_definitions(zve10plugin PRIVATE ZVP_LANG_VI=1)
+    elseif(ZVP_LANG_JA)
+        target_compile_definitions(zve10plugin PRIVATE ZVP_LANG_JA=1)
+    elseif(ZVP_LANG_TH)
+        target_compile_definitions(zve10plugin PRIVATE ZVP_LANG_TH=1)
     elseif(ZVP_LANG_EN)
         target_compile_definitions(zve10plugin PRIVATE ZVP_LANG_EN=1)
     endif()
     if(ZVP_ENABLE_CAPTURE_PROBE)
         target_compile_definitions(zve10plugin PRIVATE ZVP_ENABLE_CAPTURE_PROBE=1)
     endif()
+    if(ZVP_EFF_RAW14_PATCH)
+        target_compile_definitions(zve10plugin PRIVATE ZVP_ENABLE_RAW14_PATCH=1)
+    else()
+        target_compile_definitions(zve10plugin PRIVATE ZVP_ENABLE_RAW14_PATCH=0)
+    endif()
 
     target_include_directories(zve10plugin PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/include
         ${CMAKE_CURRENT_SOURCE_DIR}
+        ${ZVP_TJPGD_GEN_DIR}
+        ${ZVP_LODEPNG_GEN_DIR}
     )
 
+    # libm: tiny_ttf reads the camera's own icon font (floor/ceil/sqrt, GLIBC_2.4).
     target_link_libraries(zve10plugin PRIVATE
         lvgl
         zvp_dl_stub
+        zvp_m_stub
         pthread
     )
 
@@ -143,6 +529,54 @@ endif()
 # 主机端逻辑单元测试可执行文件
 if(ZVP_BUILD_HOST_TESTS)
     enable_testing()
+
+    if(ZVP_EFF_FEAT_ZOOM_LEVER)
+        add_executable(test_zvp_mode_dial_driver
+            tests/test_zvp_mode_dial_driver.c
+            ${ZVP_MODE_DIAL_SOURCES}
+            src/zvp_input_hook.c
+        )
+        target_include_directories(test_zvp_mode_dial_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+        target_compile_definitions(test_zvp_mode_dial_driver PRIVATE ZVP_HOST_TEST=1 ${ZVP_FEAT_DEFS})
+        target_compile_options(test_zvp_mode_dial_driver PRIVATE -Wall -Wextra -Werror)
+        target_link_libraries(test_zvp_mode_dial_driver PRIVATE m)
+        add_test(NAME zvp_mode_dial_driver_tests COMMAND test_zvp_mode_dial_driver)
+
+        add_executable(test_zvp_mode_dial
+            tests/test_zvp_mode_dial.c
+            ${ZVP_MODE_DIAL_SOURCES}
+            src/zvp_input_hook.c
+        )
+        target_include_directories(test_zvp_mode_dial PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+        target_compile_definitions(test_zvp_mode_dial PRIVATE ZVP_HOST_TEST=1 ${ZVP_FEAT_DEFS})
+        target_compile_options(test_zvp_mode_dial PRIVATE -Wall -Wextra -Werror)
+        target_link_libraries(test_zvp_mode_dial PRIVATE m)
+        add_test(NAME zvp_mode_dial_tests COMMAND test_zvp_mode_dial)
+    endif()
+
+    if(ZVP_BUILD_MODE_DIAL_DEMO)
+        add_executable(zvp_mode_dial_demo
+            tools/zvp_mode_dial_demo.c
+            ${ZVP_MODE_DIAL_SOURCES}
+            ${ZVP_MODE_DIAL_VIEW_SOURCES}
+            src/zvp_input_hook.c
+        )
+        target_include_directories(zvp_mode_dial_demo PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+        target_compile_definitions(zvp_mode_dial_demo PRIVATE ZVP_HOST_TEST=1)
+        target_compile_options(zvp_mode_dial_demo PRIVATE -Wall -Wextra -Werror)
+        target_link_libraries(zvp_mode_dial_demo PRIVATE lvgl m)
+        file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/ctest-dial-frames")
+        add_test(NAME zvp_mode_dial_demo_smoke
+            COMMAND zvp_mode_dial_demo "${CMAKE_CURRENT_BINARY_DIR}/ctest-dial-frames")
+        find_package(Python3 QUIET COMPONENTS Interpreter)
+        if(Python3_Interpreter_FOUND)
+            add_test(NAME zvp_mode_dial_http_smoke
+                COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_zvp_mode_dial_http.py"
+                        "$<TARGET_FILE:zvp_mode_dial_demo>")
+            set_tests_properties(zvp_mode_dial_http_smoke PROPERTIES TIMEOUT 20)
+        endif()
+    endif()
+
     add_executable(test_zvp_logic
         tests/test_zvp_logic.c
         ${ZVP_LOGIC_SOURCES}
@@ -150,13 +584,15 @@ if(ZVP_BUILD_HOST_TESTS)
     target_include_directories(test_zvp_logic PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/include
         ${CMAKE_CURRENT_SOURCE_DIR}
+        ${ZVP_TJPGD_GEN_DIR}
+        ${ZVP_LODEPNG_GEN_DIR}
     )
-    target_compile_definitions(test_zvp_logic PRIVATE ZVP_HOST_TEST=1)
+    target_compile_definitions(test_zvp_logic PRIVATE ZVP_HOST_TEST=1 ${ZVP_FEAT_DEFS})
     target_compile_options(test_zvp_logic PRIVATE -Wall -Wextra -Werror)
-    target_link_libraries(test_zvp_logic PRIVATE m)
+    target_link_libraries(test_zvp_logic PRIVATE m pthread)
     add_test(NAME zvp_logic_tests COMMAND test_zvp_logic)
 
-    foreach(lang IN ITEMS en vi)
+    foreach(lang IN ITEMS en vi ja th)
         string(TOUPPER "${lang}" lang_upper)
         add_executable(test_zvp_${lang}_smoke
             tests/test_zvp_locale_smoke.c
@@ -165,10 +601,12 @@ if(ZVP_BUILD_HOST_TESTS)
         target_include_directories(test_zvp_${lang}_smoke PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/include
             ${CMAKE_CURRENT_SOURCE_DIR}
+            ${ZVP_TJPGD_GEN_DIR}
+            ${ZVP_LODEPNG_GEN_DIR}
         )
-        target_compile_definitions(test_zvp_${lang}_smoke PRIVATE ZVP_HOST_TEST=1 ZVP_LANG_${lang_upper}=1)
+        target_compile_definitions(test_zvp_${lang}_smoke PRIVATE ZVP_HOST_TEST=1 ZVP_LANG_${lang_upper}=1 ${ZVP_FEAT_DEFS})
         target_compile_options(test_zvp_${lang}_smoke PRIVATE -Wall -Wextra -Werror)
-        target_link_libraries(test_zvp_${lang}_smoke PRIVATE m)
+        target_link_libraries(test_zvp_${lang}_smoke PRIVATE m pthread)
         add_test(NAME zvp_${lang}_smoke_tests COMMAND test_zvp_${lang}_smoke)
     endforeach()
 endif()

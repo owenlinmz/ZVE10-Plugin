@@ -30,6 +30,14 @@ class ProbeRuntimeTests(unittest.TestCase):
             probe.resolve_default_so("vi"),
             os.path.join(REPO_ROOT, "build-arm-vi", "libzve10plugin.so"),
         )
+        self.assertEqual(
+            probe.resolve_default_so("ja"),
+            os.path.join(REPO_ROOT, "build-arm-ja", "libzve10plugin.so"),
+        )
+        self.assertEqual(
+            probe.resolve_default_so("th"),
+            os.path.join(REPO_ROOT, "build-arm-th", "libzve10plugin.so"),
+        )
 
     def test_kemco_warm_mode_roundtrip_exact_1_byte(self) -> None:
         cur, off = probe.parse_kemco_warm_mode(SAMPLE_KEMCO)
@@ -223,7 +231,7 @@ class ProbeRuntimeTests(unittest.TestCase):
              mock.patch.object(probe, "cleanup_remote_artifacts", side_effect=fake_cleanup):
             rc = probe.cmd_uninstall()
 
-        self.assertEqual(rc, 0)
+        self.assertEqual(rc, 2)  # The fixture says the plugin is still in use.
         self.assertEqual(events, [("disable", False, False), ("cleanup", True, True)])
 
     def test_stage_tmp_cleans_before_push_and_clears_logs_after(self) -> None:
@@ -353,6 +361,267 @@ class ProbeRuntimeTests(unittest.TestCase):
                     self.assertIsNone(jl.connect_hardened(attempts=2, verbose=False))
                     self.assertIn("0336", jl.LAST_ERROR)
                     self.assertIn("0x0994", jl.LAST_ERROR)
+        finally:
+            if env_backup is None:
+                os.environ.pop("PMCA_ROOT", None)
+            else:
+                os.environ["PMCA_ROOT"] = env_backup
+
+    def test_run_cam_reuses_single_rpc_session_and_darwin_timeout(self) -> None:
+        created: list[object] = []
+        calls: list[tuple[list[str], float]] = []
+
+        class FakeSession:
+            def __init__(self, cam_py: str, env: dict[str, str], start_timeout: float = 45.0) -> None:
+                self.cam_py = cam_py
+                self._alive = True
+                created.append(self)
+
+            def alive(self) -> bool:
+                return self._alive
+
+            def call(self, args: list[str], timeout: float):
+                calls.append((args, timeout))
+                return probe.subprocess.CompletedProcess(args=args, returncode=0, stdout=f"ok:{args[0]}\n", stderr="")
+
+            def close(self, wait_msc: bool = True) -> None:
+                self._alive = False
+
+            def kill(self) -> None:
+                self._alive = False
+
+        probe.close_cam_session(wait_msc=False)
+        probe._RPC_UNSUPPORTED_PATHS.clear()
+        probe._MAC_SESSION_OPENED = False
+        try:
+            with mock.patch.object(probe, "_CamRpcSession", side_effect=FakeSession), \
+                 mock.patch.object(probe.sys, "platform", "darwin"), \
+                 mock.patch.object(probe, "wait_for_camera_mac") as mock_wait:
+                r1 = probe.run_cam(["sh", "echo 1"], timeout=60.0)
+                r2 = probe.run_cam(["put", "a", "/tmp/jiritsu/a"], timeout=55.0)
+                r3 = probe.run_cam(["sh", "echo 2"], timeout=120.0)
+                self.assertEqual(r1.returncode, 0)
+                self.assertEqual(r2.returncode, 0)
+                self.assertEqual(r3.returncode, 0)
+                # 整轮 3 次调用仅建立 1 条 RPC 会话、仅等待 1 次 macOS 枚举
+                self.assertEqual(len(created), 1)
+                self.assertEqual(mock_wait.call_count, 1)
+                # macOS 下默认超时至少提升至 90s，且不截断更大的显式超时
+                self.assertEqual(calls[0][1], 90.0)
+                self.assertEqual(calls[1][1], 90.0)
+                self.assertEqual(calls[2][1], 120.0)
+        finally:
+            probe.close_cam_session(wait_msc=False)
+            probe._MAC_SESSION_OPENED = False
+
+    def test_run_cam_falls_back_when_external_cam_lacks_rpc(self) -> None:
+        probe.close_cam_session(wait_msc=False)
+        probe._RPC_UNSUPPORTED_PATHS.clear()
+        oneshot_calls: list[list[str]] = []
+
+        def fake_oneshot(cam_py, args, timeout, env):
+            oneshot_calls.append(args)
+            return probe.subprocess.CompletedProcess(args=args, returncode=0, stdout="fallback\n", stderr="")
+
+        try:
+            with mock.patch.object(probe, "_CamRpcSession", side_effect=RuntimeError("unknown rpc")), \
+                 mock.patch.object(probe, "_run_cam_oneshot", side_effect=fake_oneshot), \
+                 mock.patch.object(probe, "wait_for_camera_mac"):
+                r1 = probe.run_cam(["info"], timeout=30.0)
+                r2 = probe.run_cam(["sh", "true"], timeout=30.0)
+                self.assertEqual(r1.stdout, "fallback\n")
+                self.assertEqual(r2.stdout, "fallback\n")
+                self.assertEqual(oneshot_calls, [["info"], ["sh", "true"]])
+        finally:
+            probe.close_cam_session(wait_msc=False)
+            probe._RPC_UNSUPPORTED_PATHS.clear()
+
+    def test_camtool_darwin_usb_handoff_and_rpc_worker(self) -> None:
+        import importlib
+        import io
+        import json
+        import types
+
+        camtool_dir = os.path.join(REPO_ROOT, "third_party", "camtool")
+        pmca_root = os.path.join(REPO_ROOT, "third_party", "pmca")
+        env_backup = os.environ.get("PMCA_ROOT")
+        os.environ["PMCA_ROOT"] = pmca_root
+        if camtool_dir not in sys.path:
+            sys.path.insert(0, camtool_dir)
+        try:
+            class FakeUSBError(Exception):
+                def __init__(self, msg: str, errno: int | None = None, backend_error_code: int | None = None) -> None:
+                    super().__init__(msg)
+                    self.errno = errno
+                    self.backend_error_code = backend_error_code
+
+            fake_usb = types.ModuleType("usb")
+            fake_usb.core = mock.MagicMock()
+            fake_usb.core.USBError = FakeUSBError
+            fake_usb.util = mock.MagicMock()
+            fake_usb.backend = types.ModuleType("usb.backend")
+            fake_usb.backend.libusb1 = mock.MagicMock()
+            fake_libusb_pkg = types.ModuleType("libusb_package")
+
+            with mock.patch.dict(
+                sys.modules,
+                {
+                    "usb": fake_usb,
+                    "usb.core": fake_usb.core,
+                    "usb.util": fake_usb.util,
+                    "usb.backend": fake_usb.backend,
+                    "usb.backend.libusb1": fake_usb.backend.libusb1,
+                    "libusb_package": fake_libusb_pkg,
+                },
+            ):
+                sys.modules.pop("jiritsu_lib", None)
+                sys.modules.pop("cam", None)
+                jl = importlib.import_module("jiritsu_lib")
+                cam = importlib.import_module("cam")
+
+                # 1. IORegistry 解析 054C:0D95 下挂载的磁盘并仅调用 unmountDisk（严禁 eject）
+                sample_ioreg = (
+                    '+-o Sony DSC@01100000  <class IOUSBHostDevice>\n'
+                    '  | "idVendor" = 1356\n'
+                    '  | "idProduct" = 3477\n'
+                    '  | +-o IOMedia\n'
+                    '  |   "BSD Name" = "disk4"\n'
+                    '  |   "BSD Name" = "disk4s1"\n'
+                    '  | +-o IOCDMedia\n'
+                    '  |   "BSD Name" = "disk5"\n'
+                )
+                sub_cmds: list[list[str]] = []
+
+                def fake_sub_run(cmd, **kwargs):
+                    sub_cmds.append(cmd)
+                    cp = mock.MagicMock()
+                    cp.returncode = 0
+                    cp.stdout = sample_ioreg if cmd[0] == "ioreg" else ""
+                    cp.stderr = ""
+                    return cp
+
+                with mock.patch.object(jl.subprocess, "run", side_effect=fake_sub_run), \
+                     mock.patch.object(jl.time, "sleep"):
+                    disks = jl._mac_wait_and_unmount_msc_disks(settle_timeout=3.0, verbose=False)
+                self.assertEqual(disks, ["disk4", "disk5"])
+                unmount_cmds = [c for c in sub_cmds if c[0] == "diskutil"]
+                self.assertEqual(
+                    unmount_cmds,
+                    [["diskutil", "unmountDisk", "/dev/disk4"], ["diskutil", "unmountDisk", "/dev/disk5"]],
+                )
+                for c in unmount_cmds:
+                    self.assertNotIn("eject", c)
+
+                # 2. macOS 下 reset_devices 绝不调用 d.reset()
+                fake_dev = mock.MagicMock()
+                with mock.patch.object(jl, "_is_darwin", return_value=True), \
+                     mock.patch.object(jl, "find", side_effect=[None, fake_dev]), \
+                     mock.patch.object(jl.time, "sleep"):
+                    hit = jl.reset_devices(settle=0.0, verbose=False)
+                self.assertEqual(hit, [jl.MSC_PID])
+                fake_dev.reset.assert_not_called()
+
+                # 3. _connect_darwin: detach 一次 -> claim -> SCSI INQUIRY -> MSC auth -> wait 0336 -> sleep 2s -> claim(不detach) -> svc auth
+                events: list[str] = []
+                msc_dev = mock.MagicMock()
+                msc_dev.bus = 1
+                msc_dev.port_numbers = (2, 1)
+                msc_dev.is_kernel_driver_active.return_value = True
+                msc_dev.detach_kernel_driver.side_effect = lambda idx: events.append(f"detach:{idx}")
+
+                svc_dev = mock.MagicMock()
+                svc_dev.bus = 1
+                svc_dev.port_numbers = (2, 1)
+
+                fake_usb.util.claim_interface.side_effect = lambda d, idx: events.append(
+                    f"claim:{'msc' if d is msc_dev else 'svc'}:{idx}"
+                )
+
+                class FakeAuth:
+                    def __init__(self, driver) -> None:
+                        self.driver = driver
+                        events.append("auth_init")
+
+                    def start(self) -> None:
+                        events.append("auth_start")
+
+                    def authenticate(self) -> None:
+                        events.append("auth_run")
+
+                    def stop(self) -> None:
+                        events.append("auth_stop")
+
+                with mock.patch.object(jl, "_is_darwin", return_value=True), \
+                     mock.patch.object(jl, "find", side_effect=[None, msc_dev, msc_dev]), \
+                     mock.patch.object(jl, "_mac_wait_and_unmount_msc_disks", side_effect=lambda verbose=True: events.append("unmount")), \
+                     mock.patch.object(jl, "_mac_send_scsi_inquiry", side_effect=lambda m, b, verbose=True: events.append("scsi_inquiry")), \
+                     mock.patch.object(jl, "_mac_wait_for_svc", side_effect=lambda t, bus=None, port_numbers=None: (events.append("wait_svc"), svc_dev)[1]), \
+                     mock.patch.object(jl, "GenericUsbDriver", side_effect=lambda b: mock.MagicMock(backend=b)), \
+                     mock.patch.object(jl, "SonySenserAuthDevice", side_effect=FakeAuth), \
+                     mock.patch.object(jl, "SonySenserDevice", side_effect=lambda d: mock.MagicMock()), \
+                     mock.patch.object(jl.time, "sleep", side_effect=lambda s: events.append(f"sleep:{s}")):
+                    j = jl.connect(timeout=30, verbose=False)
+                    self.assertIsNotNone(j)
+                    with mock.patch.object(jl, "wait_for", side_effect=lambda pid, t: events.append(f"wait_msc:{pid:04x}")):
+                        j.stop(wait_msc=True)
+
+                self.assertEqual(
+                    events,
+                    [
+                        "unmount",
+                        "detach:0",
+                        "claim:msc:0",
+                        "scsi_inquiry",
+                        "auth_init",
+                        "auth_start",
+                        "auth_run",
+                        "wait_svc",
+                        "sleep:2.0",
+                        "claim:svc:0",
+                        "auth_init",
+                        "auth_start",
+                        "auth_run",
+                        "auth_stop",
+                        "wait_msc:0d95",
+                    ],
+                )
+                svc_dev.detach_kernel_driver.assert_not_called()
+
+                # 4. probe_usb_state 在 macOS 上对 MSC 被内核驱动占用 (EBUSY/EACCES) 放行，非 root EACCES 返回 need_sudo
+                busy_dev = mock.MagicMock()
+                busy_dev.ctrl_transfer.side_effect = FakeUSBError("busy", errno=16, backend_error_code=-6)
+                with mock.patch.object(jl, "_is_darwin", return_value=True), \
+                     mock.patch.object(jl, "find", return_value=busy_dev):
+                    self.assertEqual(jl.probe_usb_state(jl.MSC_PID), "ok")
+
+                # 5. cam.py rpc 模式单连接连续分发多条子命令并正常 close
+                rpc_in = io.StringIO(
+                    json.dumps({"args": ["sh", "echo hi"], "sh_timeout": 45}) + "\n"
+                    + json.dumps({"args": ["pf"]}) + "\n"
+                    + json.dumps({"op": "close", "wait_msc": False}) + "\n"
+                )
+                rpc_out = io.StringIO()
+                sh_seen: list[tuple[str, float]] = []
+
+                def fake_sh(cmd_str, timeout=25.0):
+                    sh_seen.append((cmd_str, timeout))
+                    return 0, "hi\n"
+
+                with mock.patch.object(cam.sys, "stdin", rpc_in), \
+                     mock.patch.object(cam.sys, "stdout", rpc_out), \
+                     mock.patch.object(cam, "sh", side_effect=fake_sh), \
+                     mock.patch.object(cam, "_release") as mock_rel:
+                    rc = cam.cmd_rpc()
+                self.assertEqual(rc, 0)
+                lines = [json.loads(ln) for ln in rpc_out.getvalue().splitlines() if ln.strip()]
+                self.assertTrue(lines[0]["ready"])
+                self.assertEqual(lines[1]["returncode"], 0)
+                self.assertIn("hi", lines[1]["stdout"])
+                self.assertEqual(sh_seen, [("echo hi", 45.0)])
+                self.assertEqual(lines[2]["returncode"], 0)
+                self.assertIn("AdjustControl", lines[2]["stdout"])
+                self.assertEqual(lines[3]["returncode"], 0)
+                self.assertGreaterEqual(mock_rel.call_count, 1)
         finally:
             if env_backup is None:
                 os.environ.pop("PMCA_ROOT", None)

@@ -173,6 +173,46 @@ bool zvp_menu_touch_is_fn_grid_state(uint32_t fn_state)
     return fn_state == 1u;
 }
 
+zvp_mtf_layer_role_t zvp_mtf_resolve_top_layer(const uint8_t *roles, int count)
+{
+    if (!roles || count <= 0) {
+        return ZVP_MTF_LAYER_SKIP;
+    }
+    /* 与 ViewManager 的 layers_arr 同序：索引 0 最底层，count-1 最顶层。
+     * 自顶向下跳过「空槽位 / 已关闭的残留图层」，第一个 TARGET 或 ACTIVE
+     * 即为结论——ACTIVE 说明有别的活跃视图压在上面（放大 / 九宫格 / 菜单 /
+     * 删除确认框），必须隐藏；TARGET 说明目标视图就是最顶层活跃视图。 */
+    for (int l = count - 1; l >= 0; --l) {
+        uint8_t r = roles[l];
+        if (r == (uint8_t)ZVP_MTF_LAYER_TARGET || r == (uint8_t)ZVP_MTF_LAYER_ACTIVE) {
+            return (zvp_mtf_layer_role_t)r;
+        }
+    }
+    return ZVP_MTF_LAYER_SKIP;
+}
+
+bool zvp_mtf_pb_preview_visible(bool layered, bool topmost_is_pb,
+                                zvp_mtf_pb_miss_t miss, int pb_base,
+                                bool menu_open, bool caution_open, bool playback_open)
+{
+    if (layered) {
+        /* 视图还在图层栈上：只认「最顶层活跃视图就是它」。 */
+        return topmost_is_pb;
+    }
+    /* 不在栈上但不是「扫完没找到」——说明是被活跃的放大 / 原生菜单挡下，
+     * 属于正常的遮挡，直接隐藏。 */
+    if (miss != ZVP_MTF_PB_MISS_NOTFOUND) {
+        return false;
+    }
+    /* 删图后相机把 ViewSinglePb 重新挂进容器视图，自己不再单独占层。
+     * 这时回退到原厂状态：必须在回放中、菜单与确认框都关闭、
+     * 且 getCurrentViewPbBase() 明确报告「单张回放」。 */
+    if (!playback_open || menu_open || caution_open) {
+        return false;
+    }
+    return pb_base == ZVP_MTF_PB_BASE_SINGLE;
+}
+
 #if defined(__arm__) && !defined(ZVP_HOST_TEST)
 
 #include <stdarg.h>
@@ -181,6 +221,8 @@ bool zvp_menu_touch_is_fn_grid_state(uint32_t fn_state)
 #include <unistd.h>
 
 #define MTF_DIAG_LOG_PATH      "/log/zvp_mtf.log"
+/* 正常交互日志本就有 24 条上限，这里留的余量只服务于少量 vm_snap 快照
+ * （每份约 50 行，每开机各 1 次）。 */
 #define MTF_DIAG_LOG_MAX_LINES 300u
 
 /* ============================================================================
@@ -519,9 +561,70 @@ static uint32_t scan_vm_entry_array(uint32_t arr, int cnt, uint32_t target_vtv, 
     return 0u;
 }
 
-static void log_vm_snapshot(const char *tag, uint32_t expected_vtv)
+/* ============================================================================
+ * 原厂视图状态查询（诊断用）
+ *
+ * 全部经 dlsym(RTLD_DEFAULT) 惰性解析并缓存；解析不到就返回 -1 / false，
+ * 绝不因为符号缺失影响主流程（这些值只用于日志）。
+ * ========================================================================== */
+
+static void *mtf_dlsym_cached(void **slot, volatile int *looked, const char *name)
 {
-    uint32_t vm = get_view_mgr();
+    void *fn = __atomic_load_n(slot, __ATOMIC_ACQUIRE);
+    if (!fn && !__atomic_load_n(looked, __ATOMIC_RELAXED)) {
+        fn = dlsym(RTLD_DEFAULT, name);
+        if (fn) {
+            __atomic_store_n(slot, fn, __ATOMIC_RELEASE);
+        }
+        __atomic_store_n(looked, 1, __ATOMIC_RELEASE);
+    }
+    return fn;
+}
+
+typedef int (*mtf_fn_int_void_t)(void);
+
+static bool mtf_query_is_playback_open(void)
+{
+    static void *s_fn = NULL;
+    static volatile int s_looked = 0;
+    mtf_fn_int_void_t fn = (mtf_fn_int_void_t)mtf_dlsym_cached(
+        &s_fn, &s_looked, "_ZN18WrapperSettingUtil14isPlaybackOpenEv");
+    return fn ? (fn() != 0) : false;
+}
+
+/* 返回 -1 表示符号未解析（日志里就能直接看出是不是名字猜错了） */
+static int mtf_query_status_int(const char *sym, void **slot, volatile int *looked)
+{
+    mtf_fn_int_void_t fn = (mtf_fn_int_void_t)mtf_dlsym_cached(slot, looked, sym);
+    return fn ? fn() : -1;
+}
+
+static int mtf_query_view_pb_base(void)
+{
+    static void *s_fn = NULL;
+    static volatile int s_looked = 0;
+    return mtf_query_status_int("_ZN27CmnForUseMultipleViewStatus20getCurrentViewPbBaseEv",
+                                &s_fn, &s_looked);
+}
+
+static int mtf_query_menu_existence(void)
+{
+    static void *s_fn = NULL;
+    static volatile int s_looked = 0;
+    return mtf_query_status_int("_ZN27CmnForUseMultipleViewStatus22getMenuExistenceStatusEv",
+                                &s_fn, &s_looked);
+}
+
+static int mtf_query_caution_mode(void)
+{
+    static void *s_fn = NULL;
+    static volatile int s_looked = 0;
+    return mtf_query_status_int("_ZN27CmnForUseMultipleViewStatus20getCautionModeStatusEv",
+                                &s_fn, &s_looked);
+}
+
+static void log_vm_snapshot(const char *tag, uint32_t expected_vtv)
+{    uint32_t vm = get_view_mgr();
     int cnt = vm ? (int)rd32(vm, 0u) : -1;
     uint32_t entries = vm ? rd32(vm, 0x20u) : 0u;
     uint32_t stack = vm ? rd32(vm, 0x24u) : 0u;
@@ -554,14 +657,20 @@ static void log_vm_snapshot(const char *tag, uint32_t expected_vtv)
     uint32_t layer_mgr = rd32(vm, 0x14u);
     uint32_t layers_arr = rd32(vm, 0x68u);
     int num_layers = is_valid_ptr(layer_mgr) ? (int)rd32(layer_mgr, 0u) : 0;
+    mtf_diagf("[mtf]  layer_mgr=0x%x layers_arr=0x%x num_layers=%d",
+              (unsigned)layer_mgr, (unsigned)layers_arr, num_layers);
     if (num_layers > 0 && num_layers <= 64 && is_valid_ptr(layers_arr)) {
         for (int l = num_layers - 1; l >= 0; l--) {
             uint32_t lnode = rd32(layers_arr, (uint32_t)l * 4u);
             if (!is_valid_ptr(lnode)) {
+                mtf_diagf("[mtf]  layer[%d]: node=0x%x INVALID", l, (unsigned)lnode);
                 continue;
             }
             int cur_idx = (int)rd32(lnode, 0u);
             if (cur_idx < 0 || cur_idx >= cnt) {
+                /* 越界也要打出来：删图后 cur_idx 失效正是我们要抓的现场 */
+                mtf_diagf("[mtf]  layer[%d]: node=0x%x cur_idx=%d OUT_OF_RANGE cnt=%d",
+                          l, (unsigned)lnode, cur_idx, cnt);
                 continue;
             }
             uint32_t lw = is_valid_ptr(entries) ? rd32(entries + (uint32_t)cur_idx * 16u, 4u) : 0u;
@@ -577,9 +686,15 @@ static void log_vm_snapshot(const char *tag, uint32_t expected_vtv)
     }
 }
 
+/* get_topmost_pb_view() 返回 0 的原因码（只用于诊断日志） */
+#define MTF_PB_MISS_NONE      0
+#define MTF_PB_MISS_BADVM     1  /* ViewManager / entries / layers_arr 结构异常 */
+#define MTF_PB_MISS_SETMENU   2  /* 被活跃的 PAS_SetMenu 挡下 */
+#define MTF_PB_MISS_ZOOM      3  /* 被活跃的 ViewZoomPb 挡下 */
+#define MTF_PB_MISS_NOTFOUND  4  /* 扫完 layers_arr 都没命中 target_vtv */
+
 static uint32_t find_active_view_by_vtv(uint32_t target_vtv, uint32_t opt_vid)
-{
-    uint32_t vm = get_view_mgr();
+{    uint32_t vm = get_view_mgr();
     if (!vm || !target_vtv) {
         return 0u;
     }
@@ -618,10 +733,16 @@ static uint32_t find_setting_menu_view(uint32_t menu)
     return find_active_view_by_vtv(s_mtf.view2_base + MTF_OFF_VTV_SET_MENU, vid);
 }
 
-static uint32_t get_topmost_pb_view(uint32_t target_vtv)
+static uint32_t get_topmost_pb_view_ex(uint32_t target_vtv, int *out_reason)
 {
+    if (out_reason) {
+        *out_reason = MTF_PB_MISS_NONE;
+    }
     uint32_t vm = get_view_mgr();
     if (!vm || !target_vtv) {
+        if (out_reason) {
+            *out_reason = MTF_PB_MISS_BADVM;
+        }
         return 0u;
     }
     int cnt = (int)rd32(vm, 0u);
@@ -631,6 +752,9 @@ static uint32_t get_topmost_pb_view(uint32_t target_vtv)
     int num_layers = is_valid_ptr(layer_mgr) ? (int)rd32(layer_mgr, 0u) : 0;
     if (cnt <= 0 || cnt > 128 || !is_valid_ptr(entries) ||
         num_layers <= 0 || num_layers > 64 || !is_valid_ptr(layers_arr)) {
+        if (out_reason) {
+            *out_reason = MTF_PB_MISS_BADVM;
+        }
         return 0u;
     }
 
@@ -652,17 +776,36 @@ static uint32_t get_topmost_pb_view(uint32_t target_vtv)
         }
         uint32_t sm_hit = match_view_vtv(vwrap, set_vtv);
         if (sm_hit && rd32(sm_hit, 4u) != 0u) {
+            if (out_reason) {
+                *out_reason = MTF_PB_MISS_SETMENU;
+            }
             return 0u;
         }
-        if (target_vtv != zoom_vtv && match_view_vtv(vwrap, zoom_vtv)) {
-            return 0u;
+        if (target_vtv != zoom_vtv) {
+            uint32_t zoom_hit = match_view_vtv(vwrap, zoom_vtv);
+            /* 同样只看「活跃」的放大视图：退出放大后残留的槽位不得继续遮挡
+             * 单图预览（否则退出放大后对焦框回不来）。 */
+            if (zoom_hit && (rd32(zoom_hit, 4u) != 0u || rd32(vwrap, 4u) != 0u)) {
+                if (out_reason) {
+                    *out_reason = MTF_PB_MISS_ZOOM;
+                }
+                return 0u;
+            }
         }
         uint32_t matched = match_view_vtv(vwrap, target_vtv);
         if (matched) {
             return matched;
         }
     }
+    if (out_reason) {
+        *out_reason = MTF_PB_MISS_NOTFOUND;
+    }
     return 0u;
+}
+
+static uint32_t get_topmost_pb_view(uint32_t target_vtv)
+{
+    return get_topmost_pb_view_ex(target_vtv, NULL);
 }
 
 static bool is_caution_node(uint32_t node, uint32_t caution_base)
@@ -1666,6 +1809,162 @@ void zvp_menu_touch_get_stats(zvp_menu_touch_stats_t *out_stats)
     out_stats->caution_base = (uintptr_t)s_mtf.caution_base;
 }
 
+void zvp_menu_touch_cache_bases(uintptr_t (*find_module_base)(const char *soname))
+{
+    if (!find_module_base) {
+        return;
+    }
+    /* libObj.so 必须一并缓存：get_view_mgr() 解析 pViewManager 时以它为兜底基准，
+     * 而回放对焦框的单图预览判定需要在原厂菜单触控关闭时也能工作。 */
+    if (!s_mtf.lib_base) {
+        s_mtf.lib_base = (uint32_t)find_module_base("libObj.so");
+    }
+    if (!s_mtf.view2_base) {
+        s_mtf.view2_base = (uint32_t)find_module_base("viewUnified2.so");
+    }
+}
+
+/* 判断某个视图对象是否正是 ViewManager 图层栈最顶层「活跃」图层上的视图。
+ * target 既可能是 layer 条目里的 wrap，也可能是 wrap 内层对象（见 match_view_vtv）。
+ *
+ * 关键点：删图确认框（ViewDeleteThis4Single / ViewCaution）关闭后，它的图层槽位
+ * 往往仍留在 layers_arr 高层，但视图已处于非激活态（`[view+4] == 0`）。
+ * 旧实现「遇到第一个非空 wrap 就直接判否」会被这种残留槽位永久挡住，
+ * 表现为删掉一张图后对焦框再也不出现，必须退出重进回放。
+ * 现在改为逐层归类后交给纯逻辑判定：残留层跳过，只认第一个真正活跃的图层。 */
+static bool is_topmost_layer_view(uint32_t target)
+{
+    uint32_t vm = get_view_mgr();
+    if (!vm || !is_valid_ptr(target)) {
+        return false;
+    }
+    int cnt = (int)rd32(vm, 0u);
+    uint32_t entries = rd32(vm, 0x20u);
+    uint32_t layer_mgr = rd32(vm, 0x14u);
+    uint32_t layers_arr = rd32(vm, 0x68u);
+    int num_layers = is_valid_ptr(layer_mgr) ? (int)rd32(layer_mgr, 0u) : 0;
+    if (cnt <= 0 || cnt > 128 || !is_valid_ptr(entries) ||
+        num_layers <= 0 || num_layers > 64 || !is_valid_ptr(layers_arr)) {
+        return false;
+    }
+
+    uint8_t roles[64];
+    for (int l = 0; l < num_layers; ++l) {
+        roles[l] = (uint8_t)ZVP_MTF_LAYER_SKIP;
+        uint32_t lnode = rd32(layers_arr, (uint32_t)l * 4u);
+        if (!is_valid_ptr(lnode)) {
+            continue;
+        }
+        int cur_idx = (int)rd32(lnode, 0u);
+        if (cur_idx < 0 || cur_idx >= cnt) {
+            continue;
+        }
+        uint32_t vwrap = rd32(entries + (uint32_t)cur_idx * 16u, 4u);
+        if (!is_valid_ptr(vwrap)) {
+            continue;
+        }
+        uint32_t inner = rd32(vwrap, 0x18u);
+        /* 目标视图本身：不做激活判定，避免把「正在显示但 [view+4] 语义不同」
+         * 的预览视图误杀；它是否被遮挡只看上面还有没有活跃层。 */
+        if (vwrap == target || (is_valid_ptr(inner) && inner == target)) {
+            roles[l] = (uint8_t)ZVP_MTF_LAYER_TARGET;
+            continue;
+        }
+        /* wrap 与内层都报非激活才认定是残留层（保守：任一报活跃就当遮挡，
+         * 宁可少画框也不把框画到菜单/网格上面）。 */
+        uint32_t st = rd32(vwrap, 4u);
+        uint32_t ist = is_valid_ptr(inner) ? rd32(inner, 4u) : 0u;
+        if (st == 0u && ist == 0u) {
+            continue;   /* 保持 SKIP */
+        }
+        roles[l] = (uint8_t)ZVP_MTF_LAYER_ACTIVE;
+    }
+    return zvp_mtf_resolve_top_layer(roles, num_layers) == ZVP_MTF_LAYER_TARGET;
+}
+
+bool zvp_menu_touch_is_single_pb_preview(void)
+{
+    uint32_t v2 = s_mtf.view2_base;
+    if (!v2) {
+        return false;
+    }
+    uint32_t single_vtv = v2 + MTF_OFF_VTV_SINGLE_PB;
+    /* get_topmost_pb_view() 已经处理了「放大 / 原生菜单在上方 → 返回 0」，
+     * 这里再补一道最顶层校验，把网格与索引视图也排除掉。 */
+    int miss = MTF_PB_MISS_NONE;
+    uint32_t hit = get_topmost_pb_view_ex(single_vtv, &miss);
+    bool layered = (hit != 0u);
+    bool topmost_is_pb = false;
+    bool view_alive = false;
+
+    if (layered) {
+        topmost_is_pb = is_topmost_layer_view(hit);
+        view_alive = true;
+        /* 健康基线：正常进入单图预览时打一份整栈快照，便于日后回归时对比。 */
+        static uint32_t s_ok_logs = 0u;
+        if (topmost_is_pb && s_ok_logs < 1u) {
+            s_ok_logs++;
+            log_vm_snapshot("pb_ok", single_vtv);
+        }
+    } else {
+        /* 只有「扫完图层没命中」才值得走回退分支：此时 ViewSinglePb 多半是被
+         * 容器视图重新挂载（删图后实测：layer cur_idx 变 -1、pb 槽位仍在
+         * entries[14] 且虚表不变）。先确认视图还活着，再让纯逻辑去比对原厂状态。 */
+        if (miss == MTF_PB_MISS_NOTFOUND) {
+            view_alive = (find_active_view_by_vtv(single_vtv, 0u) != 0u);
+        }
+    }
+
+    int pb_base = -1;
+    int menu_st = -1;
+    int caution_st = -1;
+    bool pb_open = false;
+    if (!layered && miss == MTF_PB_MISS_NOTFOUND) {
+        /* 只在回退分支查原厂状态：其余原因（结构异常/菜单/放大）已有明确结论，
+         * 不必为每帧多付三次 dlsym 调用。 */
+        pb_base = mtf_query_view_pb_base();
+        menu_st = mtf_query_menu_existence();
+        caution_st = mtf_query_caution_mode();
+        pb_open = mtf_query_is_playback_open();
+    }
+
+    bool visible = zvp_mtf_pb_preview_visible(layered, topmost_is_pb,
+                                              (zvp_mtf_pb_miss_t)miss, pb_base,
+                                              menu_st > 0, caution_st > 0, pb_open);
+    if (visible && !layered && !view_alive) {
+        /* 回退分支的额外硬门：视图对象已销毁（典型是退出回放/删最后一张）
+         * 时原厂 pbBase 会滞后一帧，不能凭它画框。 */
+        visible = false;
+    }
+
+    /* 路径跳变日志：删图后到底靠哪条判据恢复，日志里一行可判。 */
+    {
+        int path = !visible ? 0 : (layered ? 1 : 2);
+        static int s_last_path = -1;
+        if (__atomic_exchange_n(&s_last_path, path, __ATOMIC_ACQ_REL) != path) {
+            if (path == 2) {
+                mtf_diagf("[mtf] pb_recover by=pbBase pbBase=%d menu=%d caution=%d "
+                          "pbopen=%d alive=%d", pb_base, menu_st, caution_st,
+                          pb_open ? 1 : 0, view_alive ? 1 : 0);
+            } else {
+                mtf_diagf("[mtf] pb_vis path=%s miss=%d top=%d",
+                          path ? "layer" : "hidden", miss, topmost_is_pb ? 1 : 0);
+            }
+        }
+    }
+    return visible;
+}
+
+bool zvp_menu_touch_is_fn_open_fast(void)
+{
+    uint32_t v2 = s_mtf.view2_base;
+    if (!v2) {
+        return false;
+    }
+    int (*get_fn_active)(void) = (int (*)(void))(uintptr_t)(v2 + MTF_OFF_FN_EXISTENCE);
+    return get_fn_active ? (get_fn_active() != 0) : false;
+}
+
 #else
 
 static bool s_host_mtf_enabled = true;
@@ -1696,6 +1995,21 @@ void zvp_menu_touch_get_stats(zvp_menu_touch_stats_t *out_stats)
     if (!out_stats) return;
     memset(out_stats, 0, sizeof(*out_stats));
     out_stats->enabled = s_host_mtf_enabled;
+}
+
+void zvp_menu_touch_cache_bases(uintptr_t (*find_module_base)(const char *soname))
+{
+    (void)find_module_base;
+}
+
+bool zvp_menu_touch_is_fn_open_fast(void)
+{
+    return false;
+}
+
+bool zvp_menu_touch_is_single_pb_preview(void)
+{
+    return false;
 }
 
 #endif

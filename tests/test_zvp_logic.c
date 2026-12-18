@@ -1,19 +1,51 @@
+#include <math.h>
 #include "zvp_core.h"
 #include "zvp_abi.h"
+#if ZVP_FEAT_SOUND
 #include "zvp_sound.h"
+#endif
+#if ZVP_FEAT_ASPECT
 #include "zvp_aspect.h"
-#include "zvp_craw.h"
+#endif
+#if ZVP_FEAT_HIRES
 #include "zvp_hires.h"
 #include "zvp_opengate.h"
-#include "zvp_liro_blob.h"
+#endif
+#if ZVP_FEAT_SAFETY_SHUTTER
+#include "zvp_safety_shutter.h"
+#endif
+#if ZVP_FEAT_FOCUS_BRACKET
+#include "zvp_focus_bracket.h"
+#endif
+#if ZVP_FEAT_FILM_BRACKET
+#include "zvp_film_bracket.h"
+#endif
+#if ZVP_FEAT_DOUBLE_EXP
+#include "zvp_double_exp.h"
+#include <unistd.h>
+#endif
+#if ZVP_FEAT_POSE_GUIDE
+#include "zvp_pose.h"
+#endif
+#if ZVP_FEAT_LUT
 #include "zvp_lut.h"
 #include "zvp_color_blob.h"
 #include "zvp_zplook_builtins.h"
+#endif
+#if ZVP_FEAT_PALETTE
 #include "zvp_palette.h"
+#endif
+#if ZVP_FEAT_PB_FOCUS
+#include "zvp_pb_focus.h"
+#endif
+#if ZVP_FEAT_FILTER_LOG
+#include "zvp_filter_log.h"
+#endif
 
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* ============================================================================
@@ -35,9 +67,13 @@ static uint8_t g_mock_bk_nvram_go = 0x09u;
 static uint8_t g_mock_bk_nvram_sta = 0x09u;
 static uint8_t g_mock_bk_band_menu = 0x00u;
 static uint8_t g_mock_bk_zoom_vals[4] = { 0xFFu, 0xFFu, 0xFFu, 0xFFu };
+static uint8_t g_mock_bk_movie_vals[2] = { 0x33u, 0x44u };
 static uint32_t g_mock_bk_fail_id = 0u;
+static int g_mock_backup_read_count = 0;
 static int g_mock_backup_write_count = 0;
 static int g_mock_bk_5g_enable_write_count = 0;
+static int g_mock_bk_movie_key_write_count = 0;
+static int g_mock_bk_zoom_write_counts[4] = { 0, 0, 0, 0 };
 
 static const char *g_mock_kill_path = NULL;
 
@@ -99,6 +135,7 @@ static int mock_write_mem(uintptr_t addr, const void *buf, size_t len)
 
 static int mock_backup_read(uint32_t bkid, void *buf)
 {
+    g_mock_backup_read_count++;
     if (bkid == ZVP_BKID_WIFI_5G_ENABLE) {
         *(uint8_t *)buf = g_mock_bk_5g_enable;
         return 1;
@@ -119,6 +156,15 @@ static int mock_backup_read(uint32_t bkid, void *buf)
         *(uint8_t *)buf = g_mock_bk_band_menu;
         return 1;
     }
+    if (bkid == g_mock_bk_fail_id && g_mock_bk_fail_id != 0u) {
+        return -1;
+    }
+    if (bkid == ZVP_BKID_KEY_C4_STILL)      { *(uint32_t *)buf = g_mock_bk_zoom_vals[0]; return 1; }
+    if (bkid == ZVP_BKID_KEY_C4_MOVIE)      { *(uint32_t *)buf = g_mock_bk_zoom_vals[1]; return 1; }
+    if (bkid == ZVP_BKID_KEY_VSLOT_B_STILL) { *(uint32_t *)buf = g_mock_bk_zoom_vals[2]; return 1; }
+    if (bkid == ZVP_BKID_KEY_VSLOT_B_MOVIE) { *(uint32_t *)buf = g_mock_bk_zoom_vals[3]; return 1; }
+    if (bkid == 0x010709A7u)                { *(uint32_t *)buf = g_mock_bk_movie_vals[0]; return 1; }
+    if (bkid == 0x01071CE7u)                { *(uint32_t *)buf = g_mock_bk_movie_vals[1]; return 1; }
     return -1;
 }
 
@@ -150,10 +196,12 @@ static int mock_backup_write(uint32_t subsys, uint32_t bkid, const void *buf)
     if (bkid == g_mock_bk_fail_id && g_mock_bk_fail_id != 0u) {
         return -1;
     }
-    if (bkid == ZVP_BKID_KEY_AEL_STILL) { g_mock_bk_zoom_vals[0] = (uint8_t)(*(const uint32_t *)buf); return 1; }
-    if (bkid == ZVP_BKID_KEY_AEL_MOVIE) { g_mock_bk_zoom_vals[1] = (uint8_t)(*(const uint32_t *)buf); return 1; }
-    if (bkid == ZVP_BKID_KEY_C4_STILL)  { g_mock_bk_zoom_vals[2] = (uint8_t)(*(const uint32_t *)buf); return 1; }
-    if (bkid == ZVP_BKID_KEY_C4_MOVIE)  { g_mock_bk_zoom_vals[3] = (uint8_t)(*(const uint32_t *)buf); return 1; }
+    if (bkid == ZVP_BKID_KEY_C4_STILL)      { g_mock_bk_zoom_write_counts[0]++; g_mock_bk_zoom_vals[0] = (uint8_t)(*(const uint32_t *)buf); return 1; }
+    if (bkid == ZVP_BKID_KEY_C4_MOVIE)      { g_mock_bk_zoom_write_counts[1]++; g_mock_bk_zoom_vals[1] = (uint8_t)(*(const uint32_t *)buf); return 1; }
+    if (bkid == ZVP_BKID_KEY_VSLOT_B_STILL) { g_mock_bk_zoom_write_counts[2]++; g_mock_bk_zoom_vals[2] = (uint8_t)(*(const uint32_t *)buf); return 1; }
+    if (bkid == ZVP_BKID_KEY_VSLOT_B_MOVIE) { g_mock_bk_zoom_write_counts[3]++; g_mock_bk_zoom_vals[3] = (uint8_t)(*(const uint32_t *)buf); return 1; }
+    if (bkid == 0x010709A7u)                { g_mock_bk_movie_key_write_count++; g_mock_bk_movie_vals[0] = (uint8_t)(*(const uint32_t *)buf); return 1; }
+    if (bkid == 0x01071CE7u)                { g_mock_bk_movie_key_write_count++; g_mock_bk_movie_vals[1] = (uint8_t)(*(const uint32_t *)buf); return 1; }
     return -1;
 }
 
@@ -174,9 +222,14 @@ static void reset_mocks(void)
     g_mock_bk_nvram_sta = 0x09u;
     g_mock_bk_band_menu = 0x00u;
     memset(g_mock_bk_zoom_vals, 0xFF, sizeof(g_mock_bk_zoom_vals));
+    g_mock_bk_movie_vals[0] = 0x33u;
+    g_mock_bk_movie_vals[1] = 0x44u;
     g_mock_bk_fail_id = 0u;
+    g_mock_backup_read_count = 0;
     g_mock_backup_write_count = 0;
     g_mock_bk_5g_enable_write_count = 0;
+    g_mock_bk_movie_key_write_count = 0;
+    memset(g_mock_bk_zoom_write_counts, 0, sizeof(g_mock_bk_zoom_write_counts));
 }
 
 /* ============================================================================
@@ -221,6 +274,7 @@ static void test_gate_logic(void)
     assert(zvp_gate_evaluate_boot(&ops, 300, 100) == ZVP_GATE_ALLOW);
 }
 
+#if ZVP_FEAT_WIFI5G
 static void test_wifi5g_cn_lazy_patch_and_recovery(void)
 {
     reset_mocks();
@@ -296,6 +350,7 @@ static void test_wifi5g_byte_mismatch_guard(void)
     assert(wifi.state == ZVP_PATCH_ERROR);
     assert(g_mock_netsvc_mem[0] == 0xAA);
 }
+#endif /* ZVP_FEAT_WIFI5G */
 
 static void test_input_c1_and_flip(void)
 {
@@ -394,6 +449,7 @@ static void test_input_c1_and_flip(void)
     assert(ZVP_EV_ENTER_RELEASE == 0x15010041u);
 }
 
+#if ZVP_FEAT_WIFI5G
 static void test_wifi5g_dirty_backup_self_heal(void)
 {
     reset_mocks();
@@ -413,7 +469,9 @@ static void test_wifi5g_dirty_backup_self_heal(void)
     assert(g_mock_bk_ap_pair[1] == ZVP_WIFI_CH_AUTO);
     assert(g_mock_bk_5g_enable_write_count == 0);
 }
+#endif /* ZVP_FEAT_WIFI5G */
 
+#if ZVP_FEAT_SOUND
 static void put_le16(uint8_t *p, uint16_t v)
 {
     p[0] = (uint8_t)(v & 0xFFu);
@@ -427,6 +485,7 @@ static void put_le32(uint8_t *p, uint32_t v)
     p[2] = (uint8_t)((v >> 16) & 0xFFu);
     p[3] = (uint8_t)((v >> 24) & 0xFFu);
 }
+#endif
 
 static void test_mini_widget_touch_isolation(void)
 {
@@ -472,6 +531,7 @@ static void test_mini_widget_touch_isolation(void)
     assert(zvp_input_process_touch(&st, 620, 460, true) == ZVP_ACT_NONE);
 }
 
+#if ZVP_FEAT_SOUND
 static void test_sound_wav_and_f0_conversion(void)
 {
     /* 1. 构造 44.1kHz Stereo 16-bit PCM WAV (441 帧 ≈ 10ms) */
@@ -751,6 +811,7 @@ static void test_sound_wav_and_f0_conversion(void)
     remove("zvp_test_sample.bin");
     remove("zvp_test_shutter.bin");
 }
+#endif /* ZVP_FEAT_SOUND */
 
 static bool g_mock_extra_reset_called = false;
 static int mock_extra_reset_cb(void *user_data)
@@ -766,11 +827,16 @@ static int mock_extra_reset_cb(void *user_data)
 static void test_full_recovery_callback(void)
 {
     reset_mocks();
+#if ZVP_FEAT_WIFI5G
     zvp_wifi5g_platform_ops_t pops = {
         mock_find_base, mock_read_mem, mock_write_mem, mock_backup_read, mock_backup_write
     };
     zvp_wifi5g_ctx_t wifi;
     zvp_wifi5g_init(&wifi, &pops);
+    zvp_wifi5g_ctx_t *wifi_ptr = &wifi;
+#else
+    zvp_wifi5g_ctx_t *wifi_ptr = NULL;
+#endif
 
     /* 即使未开启 5GHz，仅打开其他功能时触发全量安全复位，也应触发扩展全量回退并成功 */
     int extra_flag = 0;
@@ -779,12 +845,14 @@ static void test_full_recovery_callback(void)
     zvp_recovery_init(&rec);
     zvp_recovery_set_full_reset_cb(&rec, mock_extra_reset_cb, &extra_flag);
 
-    assert(zvp_recovery_trigger(&rec, &wifi, 1000) == ZVP_REC_ARMED);
+    assert(zvp_recovery_trigger(&rec, wifi_ptr, 1000) == ZVP_REC_ARMED);
     assert(!g_mock_extra_reset_called);
-    assert(zvp_recovery_trigger(&rec, &wifi, 2000) == ZVP_REC_DONE);
+    assert(zvp_recovery_trigger(&rec, wifi_ptr, 2000) == ZVP_REC_DONE);
     assert(g_mock_extra_reset_called);
     assert(extra_flag == 1);
+#if ZVP_FEAT_WIFI5G
     assert(wifi.state == ZVP_PATCH_IDLE);
+#endif
 }
 
 static uint8_t g_bg_guard_buf[64];
@@ -874,6 +942,7 @@ static void test_boot_guard_and_backup_rollback(void)
     assert(g_mock_bk_nvram_go == 0x09u && g_mock_bk_nvram_sta == 0x09u && g_mock_bk_band_menu == 0u);
 }
 
+#if ZVP_FEAT_ASPECT
 static void test_aspect_ratio_layout_and_state(void)
 {
     zvp_aspect_ctx_t ctx;
@@ -964,659 +1033,9 @@ static void test_aspect_ratio_layout_and_state(void)
     assert(ctx.hw.vdf_rect_valid && ctx.hw.vdf_rect.w == 540);
     assert(ctx.hw.panel_aspect_valid && ctx.hw.panel_is_16_9);
 }
+#endif /* ZVP_FEAT_ASPECT */
 
-/* ============================================================================
- * 2K cRAW Pure-RAM 控制器与 LIRO SHM/VTable 状态机单元测试
- * ========================================================================== */
-
-static uint8_t  g_mock_craw_shm[ZVP_CRAW_SHM_REGION_SIZE];
-static uint8_t  g_mock_craw_code[ZVP_CRAW_CODE_MAX_SIZE];
-static uint8_t  g_mock_craw_dbg[ZVP_CRAW_DBG_SIZE];
-static uint8_t  g_mock_craw_hdr_page[ZVP_CRAW_FILE_HDR_BYTES];
-static uint8_t  g_mock_craw_wav_page[ZVP_CRAW_FILE_HDR_BYTES];
-static uint32_t g_mock_slot_seq_movie  = ZVP_AVCAM_ORIG_SEQ_MOVIE;
-static uint32_t g_mock_slot_rdcw0_s7   = ZVP_AVCAM_ORIG_RDCW0_S7;
-static uint32_t g_mock_slot_camrdc_cfg = ZVP_AVCAM_ORIG_CAMRDC_CFG;
-static uint32_t g_mock_slot_camaif_s4  = ZVP_AVCAM_ORIG_CAMAIF_S4;
-static uint32_t g_mock_slot_ifmt_s4    = ZVP_AVCAM_ORIG_IFMT_S4;
-static uint32_t g_mock_slot_ifmt_s10   = ZVP_AVCAM_ORIG_IFMT_S10;
-static uint32_t g_mock_slot_dfe_rdc10  = ZVP_AVCAM_ORIG_DFE_RDC_S10;
-static uint32_t g_mock_slot_dfe_rdccfg = ZVP_AVCAM_ORIG_DFE_RDC_CFG;
-static uint32_t g_mock_slot_dfe_main   = ZVP_AVCAM_ORIG_DFE_MAIN;
-static uint32_t g_mock_slot_state_hdl  = ZVP_AVCAM_ORIG_STATE_HDL;
-static uint32_t g_mock_slot_dfe_rdcw0  = ZVP_AVCAM_ORIG_DFE_RDCW0;
-static uint32_t g_mock_ext_rdcw1_s7    = ZVP_AVCAM_EXT_ORIG_RDCW1_S7;
-static uint32_t g_mock_ext_rdcw1_s8    = ZVP_AVCAM_EXT_ORIG_RDCW1_S8;
-static uint32_t g_mock_ext_spl_ee_s2   = ZVP_AVCAM_EXT_ORIG_SPL_EE_S2;
-static uint32_t g_mock_ext_ee_s2       = ZVP_AVCAM_EXT_ORIG_EE_S2;
-static uint32_t g_mock_ext_spl_ee_s17  = ZVP_AVCAM_EXT_ORIG_SPL_EE_S17;
-static uint32_t g_mock_ext_ee_s17      = ZVP_AVCAM_EXT_ORIG_EE_S17;
-static uint32_t g_mock_ext_spl_ee_s22  = ZVP_AVCAM_EXT_ORIG_SPL_EE_S22;
-static uint32_t g_mock_ext_spl_cap_s23 = ZVP_AVCAM_EXT_ORIG_SPL_CAP_S23;
-
-static uint16_t g_mock_dmm_next_uh = 100u;
-static uint32_t g_mock_dmm_held_count = 0u;
-static uint32_t g_mock_fsys_written_bytes = 0u;
-static uint32_t g_mock_fsys_wdirect_calls = 0u;
-
-static void *mock_craw_map_pa(uint32_t pa, size_t len, size_t *avail)
-{
-    if (pa >= ZVP_CRAW_SHM_PA && (pa + len) <= (ZVP_CRAW_SHM_PA + sizeof(g_mock_craw_shm))) {
-        *avail = sizeof(g_mock_craw_shm) - (pa - ZVP_CRAW_SHM_PA);
-        return &g_mock_craw_shm[pa - ZVP_CRAW_SHM_PA];
-    }
-    if (pa >= ZVP_CRAW_CODE_PA && (pa + len) <= (ZVP_CRAW_CODE_PA + sizeof(g_mock_craw_code))) {
-        *avail = sizeof(g_mock_craw_code) - (pa - ZVP_CRAW_CODE_PA);
-        return &g_mock_craw_code[pa - ZVP_CRAW_CODE_PA];
-    }
-    if (pa >= ZVP_CRAW_DBG_PA && (pa + len) <= (ZVP_CRAW_DBG_PA + sizeof(g_mock_craw_dbg))) {
-        *avail = sizeof(g_mock_craw_dbg) - (pa - ZVP_CRAW_DBG_PA);
-        return &g_mock_craw_dbg[pa - ZVP_CRAW_DBG_PA];
-    }
-    if (pa >= 0x1A000000u && (pa + len) <= (0x1A000000u + sizeof(g_mock_craw_hdr_page))) {
-        *avail = sizeof(g_mock_craw_hdr_page) - (pa - 0x1A000000u);
-        return &g_mock_craw_hdr_page[pa - 0x1A000000u];
-    }
-    if (pa >= 0x3E666000u && (pa + len) <= (0x3E666000u + sizeof(g_mock_craw_wav_page))) {
-        *avail = sizeof(g_mock_craw_wav_page) - (pa - 0x3E666000u);
-        return &g_mock_craw_wav_page[pa - 0x3E666000u];
-    }
-    struct { uint32_t pa; uint32_t *ptr; } slots[] = {
-        { ZVP_AVCAM_VMA_TO_PA(ZVP_AVCAM_SLOT_SEQ_MOVIE),  &g_mock_slot_seq_movie },
-        { ZVP_AVCAM_VMA_TO_PA(ZVP_AVCAM_SLOT_RDCW0_S7),   &g_mock_slot_rdcw0_s7 },
-        { ZVP_AVCAM_VMA_TO_PA(ZVP_AVCAM_SLOT_CAMRDC_CFG), &g_mock_slot_camrdc_cfg },
-        { ZVP_AVCAM_VMA_TO_PA(ZVP_AVCAM_SLOT_CAMAIF_S4),  &g_mock_slot_camaif_s4 },
-        { ZVP_AVCAM_VMA_TO_PA(ZVP_AVCAM_SLOT_IFMT_S4),    &g_mock_slot_ifmt_s4 },
-        { ZVP_AVCAM_VMA_TO_PA(ZVP_AVCAM_SLOT_IFMT_S10),   &g_mock_slot_ifmt_s10 },
-        { ZVP_AVCAM_VMA_TO_PA(ZVP_AVCAM_SLOT_DFE_RDC_S10),&g_mock_slot_dfe_rdc10 },
-        { ZVP_AVCAM_VMA_TO_PA(ZVP_AVCAM_SLOT_DFE_RDC_CFG),&g_mock_slot_dfe_rdccfg },
-        { ZVP_AVCAM_VMA_TO_PA(ZVP_AVCAM_SLOT_DFE_MAIN),   &g_mock_slot_dfe_main },
-        { ZVP_AVCAM_VMA_TO_PA(ZVP_AVCAM_SLOT_STATE_HDL),  &g_mock_slot_state_hdl },
-        { ZVP_AVCAM_VMA_TO_PA(ZVP_AVCAM_SLOT_DFE_RDCW0),  &g_mock_slot_dfe_rdcw0 },
-        { ZVP_AVCAM_VMA_TO_PA(ZVP_AVCAM_EXT_RDCW1_S7),    &g_mock_ext_rdcw1_s7 },
-        { ZVP_AVCAM_VMA_TO_PA(ZVP_AVCAM_EXT_RDCW1_S8),    &g_mock_ext_rdcw1_s8 },
-        { ZVP_AVCAM_VMA_TO_PA(ZVP_AVCAM_EXT_SPL_EE_S2),   &g_mock_ext_spl_ee_s2 },
-        { ZVP_AVCAM_VMA_TO_PA(ZVP_AVCAM_EXT_EE_S2),       &g_mock_ext_ee_s2 },
-        { ZVP_AVCAM_VMA_TO_PA(ZVP_AVCAM_EXT_SPL_EE_S17),  &g_mock_ext_spl_ee_s17 },
-        { ZVP_AVCAM_VMA_TO_PA(ZVP_AVCAM_EXT_EE_S17),      &g_mock_ext_ee_s17 },
-        { ZVP_AVCAM_VMA_TO_PA(ZVP_AVCAM_EXT_SPL_EE_S22),  &g_mock_ext_spl_ee_s22 },
-        { ZVP_AVCAM_VMA_TO_PA(ZVP_AVCAM_EXT_SPL_CAP_S23), &g_mock_ext_spl_cap_s23 },
-    };
-    for (size_t i = 0; i < sizeof(slots) / sizeof(slots[0]); ++i) {
-        if (pa == slots[i].pa && len == sizeof(uint32_t)) {
-            *avail = sizeof(uint32_t);
-            return slots[i].ptr;
-        }
-    }
-    return NULL;
-}
-
-static int mock_craw_phys_read(uint32_t pa, void *out_buf, size_t len)
-{
-    size_t avail = 0u;
-    void *p = mock_craw_map_pa(pa, len, &avail);
-    if (!p || avail < len) return -1;
-    memcpy(out_buf, p, len);
-    return 0;
-}
-
-static int mock_craw_phys_write(uint32_t pa, const void *buf, size_t len)
-{
-    size_t avail = 0u;
-    void *p = mock_craw_map_pa(pa, len, &avail);
-    if (!p || avail < len) return -1;
-    memcpy(p, buf, len);
-    return 0;
-}
-
-static int mock_craw_dmm_alloc(uint32_t unit_type, uint16_t *out_uhdl, uint32_t *out_pa, uint32_t *out_sz)
-{
-    uint32_t pa = 0u, sz = 0u;
-    switch (unit_type) {
-    case 0x0003c2u: pa = 0x1A000000u; sz = 29360128u; break;
-    case 0x081227u: pa = 0x3E666000u; sz =   524288u; break;
-    case 0x081228u: pa = 0x1ADD2000u; sz =  1048576u; break;
-    case 0x081229u: pa = 0x1F900000u; sz =  1572864u; break;
-    case 0x08122au: pa = 0x24984000u; sz =  2097152u; break;
-    case 0x08122bu: pa = 0x25000000u; sz =  2621440u; break;
-    case 0x08122cu: pa = 0x1AED2000u; sz =  3145728u; break;
-    default: return -2;
-    }
-    *out_uhdl = g_mock_dmm_next_uh++;
-    *out_pa = pa;
-    *out_sz = sz;
-    g_mock_dmm_held_count++;
-    return 0;
-}
-
-static int mock_craw_dmm_free(uint16_t uhdl)
-{
-    (void)uhdl;
-    if (g_mock_dmm_held_count > 0u) g_mock_dmm_held_count--;
-    return 1;
-}
-
-static int mock_craw_fsys_open(const char *path, int *out_fh)
-{
-    (void)path;
-    *out_fh = 77;
-    return 0;
-}
-
-static int mock_craw_fsys_write(int fh, uint32_t align_sz,
-                                const zvp_craw_extent_t *exts, uint32_t count,
-                                uint32_t total_bytes)
-{
-    assert(fh == 77);
-    assert(align_sz == ZVP_CRAW_DIRECT_ALIGN);
-    assert(exts != NULL && count >= 1u);
-    g_mock_fsys_written_bytes += total_bytes;
-    return (int)total_bytes;
-}
-
-static int mock_craw_fsys_close(int fh)
-{
-    assert(fh == 77);
-    return 0;
-}
-
-static int mock_craw_fsys_wdirect(const char *path, uint32_t total_bytes,
-                                  const zvp_craw_extent_t *exts, uint32_t count)
-{
-    (void)path;
-    assert(exts != NULL && count == 1u && total_bytes == 4096u);
-    g_mock_fsys_wdirect_calls++;
-    return 0;
-}
-
-static int mock_craw_fsys_free_mb(uint32_t *out_free_mb)
-{
-    *out_free_mb = 4096u;
-    return 0;
-}
-
-static uint64_t mock_craw_mono_ms(void)
-{
-    return 1000ull;
-}
-
-static void test_craw_logic(void)
-{
-    /* 1. 帧步长、4KB 对齐与容器头格式验证 */
-    assert(zvp_craw_calc_frame_bytes(1920u, 1088u, 2u) == 2088960u);
-    assert((zvp_craw_calc_frame_bytes(1920u, 1088u, 2u) % ZVP_CRAW_PAGE_ALIGN) == 0u);
-    assert((zvp_craw_calc_frame_bytes(1920u, 1080u, 2u) % ZVP_CRAW_PAGE_ALIGN) == 0u);
-
-    uint8_t wav[44];
-    zvp_craw_build_wav_header(wav, 48000u, 2u, 16u, 192000u);
-    assert(memcmp(wav + 0, "RIFF", 4) == 0);
-    assert(memcmp(wav + 8, "WAVEfmt ", 8) == 0);
-    assert(memcmp(wav + 36, "data", 4) == 0);
-    uint32_t byte_rate = 0u;
-    memcpy(&byte_rate, wav + 28, 4);
-    assert(byte_rate == 192000u);
-
-    uint8_t raw_page[ZVP_CRAW_FILE_HDR_BYTES];
-    zvp_craw_file_hdr_t fhdr = {
-        .magic = ZVP_CRAW_FILE_HDR_MAGIC,
-        .version = 1u,
-        .width = 1920u,
-        .height = 1088u,
-        .bpp = 12u,
-        .enc_type = 2u,
-        .fps_num = 24000u,
-        .fps_den = 1001u,
-        .frame_bytes = 2088960u,
-        .frame_count = 4u,
-        .drop_count = 0u,
-        .flags = 0u,
-    };
-    zvp_craw_build_raw_header(raw_page, sizeof(raw_page), &fhdr);
-    assert(memcmp(raw_page, &fhdr, sizeof(fhdr)) == 0);
-    assert(raw_page[ZVP_CRAW_FILE_HDR_BYTES - 1u] == 0u);
-
-    char raw_p[32], wav_p[32];
-    assert(zvp_craw_format_paths(3u, raw_p, sizeof(raw_p), wav_p, sizeof(wav_p)) == 0);
-    assert(strcmp(raw_p, "A:/ZVC00003.RAW") == 0);
-    assert(strcmp(wav_p, "A:/ZVC00003.WAV") == 0);
-
-    /* 2. 初始化 Mock 环境 & 校验 VTable 不匹配保护 */
-    memset(g_mock_craw_shm, 0, sizeof(g_mock_craw_shm));
-    memset(g_mock_craw_dbg, 0, sizeof(g_mock_craw_dbg));
-    memset(g_mock_craw_code, 0, sizeof(g_mock_craw_code));
-    g_mock_slot_seq_movie  = 0x12345678u; /* 故意破坏原厂签名 */
-    g_mock_slot_rdcw0_s7   = ZVP_AVCAM_ORIG_RDCW0_S7;
-    g_mock_slot_camrdc_cfg = ZVP_AVCAM_ORIG_CAMRDC_CFG;
-    g_mock_slot_camaif_s4  = ZVP_AVCAM_ORIG_CAMAIF_S4;
-    g_mock_slot_ifmt_s4    = ZVP_AVCAM_ORIG_IFMT_S4;
-    g_mock_slot_ifmt_s10   = ZVP_AVCAM_ORIG_IFMT_S10;
-    g_mock_slot_dfe_rdc10  = ZVP_AVCAM_ORIG_DFE_RDC_S10;
-    g_mock_slot_dfe_rdccfg = ZVP_AVCAM_ORIG_DFE_RDC_CFG;
-    g_mock_slot_dfe_main   = ZVP_AVCAM_ORIG_DFE_MAIN;
-    g_mock_slot_state_hdl  = ZVP_AVCAM_ORIG_STATE_HDL;
-    g_mock_slot_dfe_rdcw0  = ZVP_AVCAM_ORIG_DFE_RDCW0;
-    g_mock_ext_rdcw1_s7    = ZVP_AVCAM_EXT_ORIG_RDCW1_S7;
-    g_mock_ext_rdcw1_s8    = ZVP_AVCAM_EXT_ORIG_RDCW1_S8;
-    g_mock_ext_spl_ee_s2   = ZVP_AVCAM_EXT_ORIG_SPL_EE_S2;
-    g_mock_ext_ee_s2       = ZVP_AVCAM_EXT_ORIG_EE_S2;
-    g_mock_ext_spl_ee_s17  = ZVP_AVCAM_EXT_ORIG_SPL_EE_S17;
-    g_mock_ext_ee_s17      = ZVP_AVCAM_EXT_ORIG_EE_S17;
-    g_mock_ext_spl_ee_s22  = ZVP_AVCAM_EXT_ORIG_SPL_EE_S22;
-    g_mock_ext_spl_cap_s23 = ZVP_AVCAM_EXT_ORIG_SPL_CAP_S23;
-    g_mock_dmm_held_count = 0u;
-    g_mock_fsys_written_bytes = 0u;
-    g_mock_fsys_wdirect_calls = 0u;
-
-    zvp_craw_platform_ops_t ops = {
-        .phys_read = mock_craw_phys_read,
-        .phys_write = mock_craw_phys_write,
-        .dmm_alloc = mock_craw_dmm_alloc,
-        .dmm_free = mock_craw_dmm_free,
-        .fsys_open_direct = mock_craw_fsys_open,
-        .fsys_write_direct = mock_craw_fsys_write,
-        .fsys_close = mock_craw_fsys_close,
-        .fsys_write_file_direct = mock_craw_fsys_wdirect,
-        .fsys_get_free_mb = mock_craw_fsys_free_mb,
-        .mono_ms = mock_craw_mono_ms,
-    };
-
-    zvp_craw_ctx_t ctx;
-    zvp_craw_init(&ctx, &ops);
-    assert(ctx.initialized && ctx.mode == ZVP_CRAW_LIRO_BYPASS);
-    assert(zvp_craw_install_liro(&ctx) == -6);
-    assert(!ctx.liro_installed);
-
-    /* 3. 恢复原厂签名后热安装 LIRO + DMM 分配 + 模式循环 + 零拷贝快照 */
-    g_mock_slot_seq_movie = ZVP_AVCAM_ORIG_SEQ_MOVIE;
-    assert(zvp_craw_cycle_mode(&ctx) == 0);
-    assert(ctx.mode == ZVP_CRAW_LIRO_SPY_ONLY);
-    assert(ctx.liro_installed);
-    assert(ctx.shm_snap.hook_installed_mask == 0x7FFu);
-
-    zvp_liro_dispatch_header_t hdr;
-    memcpy(&hdr, g_mock_craw_code, sizeof(hdr));
-    assert(hdr.magic == ZVP_CRAW_SHM_MAGIC);
-    assert(g_mock_slot_seq_movie  == hdr.entries[ZVP_LIRO_TBL_SEQ_MOVIE]);
-    assert(g_mock_slot_rdcw0_s7   == hdr.entries[ZVP_LIRO_TBL_RDCW0_S7]);
-    assert(g_mock_slot_camrdc_cfg == hdr.entries[ZVP_LIRO_TBL_CAMRDC_CFG]);
-    assert(g_mock_slot_camaif_s4  == hdr.entries[ZVP_LIRO_TBL_CAMAIF_S4]);
-    assert(g_mock_slot_ifmt_s4    == hdr.entries[ZVP_LIRO_TBL_IFMT_S4]);
-    assert(g_mock_slot_ifmt_s10   == hdr.entries[ZVP_LIRO_TBL_IFMT_S10]);
-    assert(g_mock_slot_dfe_rdc10  == hdr.entries[ZVP_LIRO_TBL_DFE_RDC_S10]);
-    assert(g_mock_slot_dfe_rdccfg == hdr.entries[ZVP_LIRO_TBL_DFE_RDC_CFG]);
-    assert(g_mock_slot_dfe_main   == hdr.entries[ZVP_LIRO_TBL_DFE_MAIN]);
-    assert(g_mock_slot_state_hdl  == hdr.entries[ZVP_LIRO_TBL_STATE_HDL]);
-    assert(g_mock_slot_dfe_rdcw0  == hdr.entries[ZVP_LIRO_TBL_DFE_RDCW0]);
-    assert(g_mock_ext_rdcw1_s7    == hdr.ext_entries[ZVP_LIRO_EXT_RDCW1_S7]);
-    assert(g_mock_ext_rdcw1_s8    == hdr.ext_entries[ZVP_LIRO_EXT_RDCW1_S8]);
-    assert(g_mock_ext_spl_ee_s2   == hdr.ext_entries[ZVP_LIRO_EXT_SPL_EE_S2]);
-    assert(g_mock_ext_ee_s2       == hdr.ext_entries[ZVP_LIRO_EXT_EE_S2]);
-    assert(g_mock_ext_spl_ee_s17  == hdr.ext_entries[ZVP_LIRO_EXT_SPL_EE_S17]);
-    assert(g_mock_ext_ee_s17      == hdr.ext_entries[ZVP_LIRO_EXT_EE_S17]);
-    assert(g_mock_ext_spl_ee_s22  == hdr.ext_entries[ZVP_LIRO_EXT_SPL_EE_S22]);
-    assert(g_mock_ext_spl_cap_s23 == hdr.ext_entries[ZVP_LIRO_EXT_SPL_CAP_S23]);
-    zvp_craw_dbg_t live_dbg;
-    memcpy(&live_dbg, g_mock_craw_dbg, sizeof(live_dbg));
-    assert(live_dbg.v18_ext_installed_mask == 0xFFu);
-
-    assert(zvp_craw_cycle_mode(&ctx) == 0);
-    assert(ctx.mode == ZVP_CRAW_LIRO_ARM_2K);
-    assert(ctx.pool_allocated && ctx.block_count == 7u);
-    assert(ctx.pool_total_bytes == 40370176u);
-    assert(ctx.total_slots == 14u);
-    assert(g_mock_dmm_held_count == 7u);
-
-    zvp_craw_shm_t live_shm;
-    memcpy(&live_shm, g_mock_craw_shm, sizeof(live_shm));
-    assert(live_shm.mode == ZVP_CRAW_LIRO_ARM_2K);
-    assert(live_shm.ring_base_pa == 0x1A000000u);
-    assert(live_shm.slot_count == 14u);
-
-    assert(zvp_craw_dump_test_snapshot(&ctx) == 0);
-    assert(g_mock_fsys_written_bytes == 8u * 1048576u);
-    assert(g_mock_fsys_wdirect_calls == 1u);
-    assert(ctx.clip_seq == 2u && ctx.free_sd_mb == 4096u);
-    assert(memcmp(g_mock_craw_hdr_page, &fhdr, sizeof(uint32_t) * 6u) == 0);
-
-    /* 3b. 模式循环继续进入 ZVP_CRAW_LIRO_RAW_W0 与归零回到 BYPASS */
-    assert(zvp_craw_cycle_mode(&ctx) == 0);
-    assert(ctx.mode == ZVP_CRAW_LIRO_RAW_W0);
-    assert(ctx.frame_bytes == 4608u * 1024u);
-    memcpy(&live_shm, g_mock_craw_shm, sizeof(live_shm));
-    assert(live_shm.mode == ZVP_CRAW_LIRO_RAW_W0);
-    assert(live_shm.frame_stride == 4608u * 1024u);
-    assert(zvp_craw_cycle_mode(&ctx) == 0);
-    assert(ctx.mode == ZVP_CRAW_LIRO_BYPASS);
-
-    /* 4. 卸载恢复全部 VTable 与释放全部 DMM 句柄 */
-    zvp_craw_shutdown(&ctx);
-    assert(!ctx.liro_installed && !ctx.pool_allocated);
-    assert(ctx.mode == ZVP_CRAW_LIRO_BYPASS);
-    assert(g_mock_dmm_held_count == 0u);
-    assert(g_mock_slot_seq_movie  == ZVP_AVCAM_ORIG_SEQ_MOVIE);
-    assert(g_mock_slot_rdcw0_s7   == ZVP_AVCAM_ORIG_RDCW0_S7);
-    assert(g_mock_slot_camrdc_cfg == ZVP_AVCAM_ORIG_CAMRDC_CFG);
-    assert(g_mock_slot_camaif_s4  == ZVP_AVCAM_ORIG_CAMAIF_S4);
-    assert(g_mock_slot_ifmt_s4    == ZVP_AVCAM_ORIG_IFMT_S4);
-    assert(g_mock_slot_ifmt_s10   == ZVP_AVCAM_ORIG_IFMT_S10);
-    assert(g_mock_slot_dfe_rdc10  == ZVP_AVCAM_ORIG_DFE_RDC_S10);
-    assert(g_mock_slot_dfe_rdccfg == ZVP_AVCAM_ORIG_DFE_RDC_CFG);
-    assert(g_mock_slot_dfe_main   == ZVP_AVCAM_ORIG_DFE_MAIN);
-    assert(g_mock_slot_state_hdl  == ZVP_AVCAM_ORIG_STATE_HDL);
-    assert(g_mock_slot_dfe_rdcw0  == ZVP_AVCAM_ORIG_DFE_RDCW0);
-    assert(g_mock_ext_rdcw1_s7    == ZVP_AVCAM_EXT_ORIG_RDCW1_S7);
-    assert(g_mock_ext_rdcw1_s8    == ZVP_AVCAM_EXT_ORIG_RDCW1_S8);
-    assert(g_mock_ext_spl_ee_s2   == ZVP_AVCAM_EXT_ORIG_SPL_EE_S2);
-    assert(g_mock_ext_ee_s2       == ZVP_AVCAM_EXT_ORIG_EE_S2);
-    assert(g_mock_ext_spl_ee_s17  == ZVP_AVCAM_EXT_ORIG_SPL_EE_S17);
-    assert(g_mock_ext_ee_s17      == ZVP_AVCAM_EXT_ORIG_EE_S17);
-    assert(g_mock_ext_spl_ee_s22  == ZVP_AVCAM_EXT_ORIG_SPL_EE_S22);
-    assert(g_mock_ext_spl_cap_s23 == ZVP_AVCAM_EXT_ORIG_SPL_CAP_S23);
-    memcpy(&live_dbg, g_mock_craw_dbg, sizeof(live_dbg));
-    assert(live_dbg.v18_ext_installed_mask == 0u);
-
-    /* 5. 回归验证：热重启后 SHM 保留 "ZVCR" 魔数与衰减噪声，同时代码区被损坏时必须强刷重写 */
-    zvp_craw_shm_t decayed_shm;
-    memset(&decayed_shm, 0xA5, sizeof(decayed_shm));
-    decayed_shm.magic = ZVP_CRAW_SHM_MAGIC;
-    decayed_shm.orig_seq_movie = 0xDEADBEEFu;
-    memcpy(g_mock_craw_shm, &decayed_shm, sizeof(decayed_shm));
-    g_mock_craw_code[0] = 0x76u;
-    g_mock_craw_code[1] = 0x47u;
-    g_mock_craw_code[2] = 0x56u;
-    g_mock_craw_code[3] = 0x5Eu; /* 损坏为 0x5E564776 */
-
-    zvp_craw_ctx_t ctx2;
-    zvp_craw_init(&ctx2, &ops);
-    assert(zvp_craw_set_mode(&ctx2, ZVP_CRAW_LIRO_SPY_ONLY) == 0);
-    assert(ctx2.liro_installed);
-    assert(memcmp(g_mock_craw_code, zvp_liro_blob_bytes, ZVP_LIRO_BLOB_SIZE) == 0);
-    assert(ctx2.shm_snap.orig_seq_movie == ZVP_AVCAM_ORIG_SEQ_MOVIE);
-    assert(ctx2.shm_snap.seq_calls == 0u && ctx2.shm_snap.write_seq == 0u);
-    zvp_craw_shutdown(&ctx2);
-}
-
-/* ============================================================================
- * 2K cRAW 连续录像排空状态机 (视频环跨尾 + 48kHz LPCM 环回绕 + Seek定稿) 单测
- * ========================================================================== */
-
-#define MOCK_V2_RING_SLOTS   4u
-#define MOCK_V2_STRIDE       4096u
-#define MOCK_V2_RING_PA      0x1B000000u
-#define MOCK_V2_STAGE_PA     0x3E700000u
-#define MOCK_V2_STAGE_SIZE   65536u
-#define MOCK_V2_ADF_PA       0x041FDD34u
-#define MOCK_V2_LPCM_PA      0x3E842400u
-#define MOCK_V2_LPCM_SIZE    16384u
-
-static uint8_t  g_v2_ring_mem[MOCK_V2_RING_SLOTS * MOCK_V2_STRIDE];
-static uint8_t  g_v2_stage_mem[MOCK_V2_STAGE_SIZE];
-static uint8_t  g_v2_adf_mem[0x60];
-static uint8_t  g_v2_lpcm_mem[MOCK_V2_LPCM_SIZE];
-static uint8_t  g_v2_raw_disk[131072];
-static uint8_t  g_v2_wav_disk[65536];
-static uint32_t g_v2_raw_pos = 0u;
-static uint32_t g_v2_raw_len = 0u;
-static uint32_t g_v2_wav_pos = 0u;
-static uint32_t g_v2_wav_len = 0u;
-static uint32_t g_v2_wrap_ext2_seen = 0u;
-
-static void *v2_map_pa(uint32_t pa, size_t len, size_t *avail)
-{
-    if (pa >= MOCK_V2_RING_PA && (pa + len) <= (MOCK_V2_RING_PA + sizeof(g_v2_ring_mem))) {
-        *avail = sizeof(g_v2_ring_mem) - (pa - MOCK_V2_RING_PA);
-        return &g_v2_ring_mem[pa - MOCK_V2_RING_PA];
-    }
-    if (pa >= MOCK_V2_STAGE_PA && (pa + len) <= (MOCK_V2_STAGE_PA + sizeof(g_v2_stage_mem))) {
-        *avail = sizeof(g_v2_stage_mem) - (pa - MOCK_V2_STAGE_PA);
-        return &g_v2_stage_mem[pa - MOCK_V2_STAGE_PA];
-    }
-    if (pa >= MOCK_V2_ADF_PA && (pa + len) <= (MOCK_V2_ADF_PA + sizeof(g_v2_adf_mem))) {
-        *avail = sizeof(g_v2_adf_mem) - (pa - MOCK_V2_ADF_PA);
-        return &g_v2_adf_mem[pa - MOCK_V2_ADF_PA];
-    }
-    if (pa >= MOCK_V2_LPCM_PA && (pa + len) <= (MOCK_V2_LPCM_PA + sizeof(g_v2_lpcm_mem))) {
-        *avail = sizeof(g_v2_lpcm_mem) - (pa - MOCK_V2_LPCM_PA);
-        return &g_v2_lpcm_mem[pa - MOCK_V2_LPCM_PA];
-    }
-    return mock_craw_map_pa(pa, len, avail);
-}
-
-static int v2_phys_read(uint32_t pa, void *out_buf, size_t len)
-{
-    size_t avail = 0u;
-    void *p = v2_map_pa(pa, len, &avail);
-    if (!p || avail < len) return -1;
-    memcpy(out_buf, p, len);
-    return 0;
-}
-
-static int v2_phys_write(uint32_t pa, const void *buf, size_t len)
-{
-    size_t avail = 0u;
-    void *p = v2_map_pa(pa, len, &avail);
-    if (!p || avail < len) return -1;
-    memcpy(p, buf, len);
-    return 0;
-}
-
-static int v2_dmm_alloc(uint32_t unit_type, uint16_t *out_uhdl, uint32_t *out_pa, uint32_t *out_sz)
-{
-    if (unit_type == 0x0003c2u) {
-        *out_uhdl = 200u; *out_pa = MOCK_V2_RING_PA; *out_sz = sizeof(g_v2_ring_mem);
-        return 0;
-    }
-    if (unit_type == 0x081227u) {
-        *out_uhdl = 201u; *out_pa = MOCK_V2_STAGE_PA; *out_sz = sizeof(g_v2_stage_mem);
-        return 0;
-    }
-    return -2;
-}
-
-static int v2_dmm_free(uint16_t uhdl) { (void)uhdl; return 0; }
-
-static int v2_fsys_open(const char *path, int *out_fh)
-{
-    if (strstr(path, ".RAW")) { *out_fh = 101; return 0; }
-    if (strstr(path, ".WAV")) { *out_fh = 102; return 0; }
-    return -1;
-}
-
-static int v2_fsys_seek(int fh, uint64_t offset, int whence)
-{
-    assert(whence == 0);
-    if (fh == 101) { g_v2_raw_pos = (uint32_t)offset; return 0; }
-    if (fh == 102) { g_v2_wav_pos = (uint32_t)offset; return 0; }
-    return -1;
-}
-
-static int v2_fsys_write(int fh, uint32_t align_sz,
-                         const zvp_craw_extent_t *exts, uint32_t count,
-                         uint32_t total_bytes)
-{
-    assert(align_sz == ZVP_CRAW_PAGE_ALIGN);
-    assert((total_bytes % ZVP_CRAW_PAGE_ALIGN) == 0u);
-    if (count == 2u && fh == 101) g_v2_wrap_ext2_seen++;
-
-    uint8_t *dst = (fh == 101) ? g_v2_raw_disk : g_v2_wav_disk;
-    uint32_t *pos = (fh == 101) ? &g_v2_raw_pos : &g_v2_wav_pos;
-    uint32_t *len = (fh == 101) ? &g_v2_raw_len : &g_v2_wav_len;
-    uint32_t cap = (fh == 101) ? (uint32_t)sizeof(g_v2_raw_disk) : (uint32_t)sizeof(g_v2_wav_disk);
-
-    uint32_t sum = 0u;
-    for (uint32_t i = 0; i < count; ++i) {
-        assert((*pos + exts[i].size) <= cap);
-        assert(v2_phys_read(exts[i].paddr, dst + *pos, exts[i].size) == 0);
-        *pos += exts[i].size;
-        if (*pos > *len) *len = *pos;
-        sum += exts[i].size;
-    }
-    assert(sum == total_bytes);
-    return (int)total_bytes;
-}
-
-static int v2_fsys_close(int fh)
-{
-    assert(fh == 101 || fh == 102);
-    return 0;
-}
-
-static void test_craw_drainer_and_audio_ring(void)
-{
-    memset(g_mock_craw_shm, 0, sizeof(g_mock_craw_shm));
-    memset(g_mock_craw_code, 0, sizeof(g_mock_craw_code));
-    memset(g_v2_ring_mem, 0, sizeof(g_v2_ring_mem));
-    memset(g_v2_stage_mem, 0, sizeof(g_v2_stage_mem));
-    memset(g_v2_adf_mem, 0, sizeof(g_v2_adf_mem));
-    memset(g_v2_lpcm_mem, 0, sizeof(g_v2_lpcm_mem));
-    memset(g_v2_raw_disk, 0, sizeof(g_v2_raw_disk));
-    memset(g_v2_wav_disk, 0, sizeof(g_v2_wav_disk));
-    g_v2_raw_pos = 0u; g_v2_raw_len = 0u;
-    g_v2_wav_pos = 0u; g_v2_wav_len = 0u;
-    g_v2_wrap_ext2_seen = 0u;
-
-    g_mock_slot_seq_movie  = ZVP_AVCAM_ORIG_SEQ_MOVIE;
-    g_mock_slot_rdcw0_s7   = ZVP_AVCAM_ORIG_RDCW0_S7;
-    g_mock_slot_camrdc_cfg = ZVP_AVCAM_ORIG_CAMRDC_CFG;
-    g_mock_slot_camaif_s4  = ZVP_AVCAM_ORIG_CAMAIF_S4;
-    g_mock_slot_ifmt_s4    = ZVP_AVCAM_ORIG_IFMT_S4;
-    g_mock_slot_ifmt_s10   = ZVP_AVCAM_ORIG_IFMT_S10;
-    g_mock_slot_dfe_rdc10  = ZVP_AVCAM_ORIG_DFE_RDC_S10;
-    g_mock_slot_dfe_rdccfg = ZVP_AVCAM_ORIG_DFE_RDC_CFG;
-    g_mock_slot_dfe_main   = ZVP_AVCAM_ORIG_DFE_MAIN;
-    g_mock_slot_state_hdl  = ZVP_AVCAM_ORIG_STATE_HDL;
-    g_mock_slot_dfe_rdcw0  = ZVP_AVCAM_ORIG_DFE_RDCW0;
-    g_mock_ext_rdcw1_s7    = ZVP_AVCAM_EXT_ORIG_RDCW1_S7;
-    g_mock_ext_rdcw1_s8    = ZVP_AVCAM_EXT_ORIG_RDCW1_S8;
-    g_mock_ext_spl_ee_s2   = ZVP_AVCAM_EXT_ORIG_SPL_EE_S2;
-    g_mock_ext_ee_s2       = ZVP_AVCAM_EXT_ORIG_EE_S2;
-    g_mock_ext_spl_ee_s17  = ZVP_AVCAM_EXT_ORIG_SPL_EE_S17;
-    g_mock_ext_ee_s17      = ZVP_AVCAM_EXT_ORIG_EE_S17;
-    g_mock_ext_spl_ee_s22  = ZVP_AVCAM_EXT_ORIG_SPL_EE_S22;
-    g_mock_ext_spl_cap_s23 = ZVP_AVCAM_EXT_ORIG_SPL_CAP_S23;
-
-    zvp_craw_platform_ops_t ops = {
-        .phys_read = v2_phys_read,
-        .phys_write = v2_phys_write,
-        .dmm_alloc = v2_dmm_alloc,
-        .dmm_free = v2_dmm_free,
-        .fsys_open_direct = v2_fsys_open,
-        .fsys_write_direct = v2_fsys_write,
-        .fsys_close = v2_fsys_close,
-        .fsys_seek = v2_fsys_seek,
-        .fsys_get_free_mb = mock_craw_fsys_free_mb,
-        .mono_ms = mock_craw_mono_ms,
-    };
-
-    zvp_craw_ctx_t ctx;
-    zvp_craw_init(&ctx, &ops);
-    /* 用 4KB 单帧步长测试 4 槽环绕 */
-    ctx.frame_bytes = MOCK_V2_STRIDE;
-    assert(zvp_craw_set_mode(&ctx, ZVP_CRAW_LIRO_ARM_2K) == 0);
-    assert(ctx.total_slots == MOCK_V2_RING_SLOTS);
-
-    /* 准备 LPCM 环形内容：每字节 (idx & 0x7F) | 0x80，便于逐字节验真 */
-    for (uint32_t i = 0; i < MOCK_V2_LPCM_SIZE; ++i) {
-        g_v2_lpcm_mem[i] = (uint8_t)((i & 0x7Fu) | 0x80u);
-    }
-    uint32_t *adf = (uint32_t *)(void *)g_v2_adf_mem;
-    adf[0x3Cu / 4u] = MOCK_V2_LPCM_PA;
-    adf[0x40u / 4u] = MOCK_V2_LPCM_SIZE;
-    adf[0x44u / 4u] = MOCK_V2_LPCM_PA + 12288u; /* 起始写指针在环尾部前方 */
-    adf[0x48u / 4u] = 6144u;
-
-    /* 模拟 0x0108 开录，写入前 3 帧 (slot 0,1,2) */
-    zvp_craw_shm_t *shm = (zvp_craw_shm_t *)(void *)g_mock_craw_shm;
-    shm->rec_state = 1u;
-    shm->audio_ptr = MOCK_V2_LPCM_PA + 12288u;
-    for (uint32_t f = 0; f < 3u; ++f) {
-        memset(&g_v2_ring_mem[f * MOCK_V2_STRIDE], (int)(0xA0u + f), MOCK_V2_STRIDE);
-    }
-    shm->write_seq = 3u;
-    /* 音频指针推进 +6144 -> 回绕至 LPCM_PA + 2048u */
-    adf[0x44u / 4u] = MOCK_V2_LPCM_PA + 2048u;
-
-    assert(zvp_craw_drainer_step(&ctx) == 0);
-    assert(ctx.rec_clip_open);
-    assert(ctx.clip_frames == 3u && shm->read_seq == 3u);
-    assert(ctx.clip_audio_bytes == 6144u);
-
-    /* 再写入第 3, 4, 5 帧 (slot 3 -> wrap to 0, 1)，一次跨尾排空 3 帧触发 ext_cnt==2 */
-    for (uint32_t seq = 3u; seq < 6u; ++seq) {
-        uint32_t slot = seq % MOCK_V2_RING_SLOTS;
-        memset(&g_v2_ring_mem[slot * MOCK_V2_STRIDE], (int)(0xA0u + seq), MOCK_V2_STRIDE);
-    }
-    shm->write_seq = 6u;
-    shm->drop_seq = 2u;
-    /* 音频再推进 4096 B 至 LPCM_PA + 6144u (总音长 10240 B) */
-    adf[0x44u / 4u] = MOCK_V2_LPCM_PA + 6144u;
-    assert(zvp_craw_drainer_step(&ctx) == 0);
-    assert(g_v2_wrap_ext2_seen == 1u);
-    assert(ctx.clip_frames == 6u && shm->read_seq == 6u);
-    assert(ctx.clip_audio_bytes == 10240u);
-
-    /* 模拟 0x0109 停录，定稿 RAW & WAV 头 */
-    shm->rec_state = 0u;
-    assert(zvp_craw_drainer_step(&ctx) == 0);
-    assert(!ctx.rec_clip_open);
-    assert(ctx.clip_seq == 2u);
-
-    /* 校验 RAW 文件头与 6 帧载荷 */
-    zvp_craw_file_hdr_t out_fhdr;
-    memcpy(&out_fhdr, g_v2_raw_disk, sizeof(out_fhdr));
-    assert(out_fhdr.magic == ZVP_CRAW_FILE_HDR_MAGIC);
-    assert(out_fhdr.frame_count == 6u);
-    assert(out_fhdr.drop_count == 2u);
-    assert(out_fhdr.frame_bytes == MOCK_V2_STRIDE);
-    for (uint32_t f = 0; f < 6u; ++f) {
-        uint32_t off = ZVP_CRAW_FILE_HDR_BYTES + f * MOCK_V2_STRIDE;
-        assert(g_v2_raw_disk[off] == (uint8_t)(0xA0u + f));
-        assert(g_v2_raw_disk[off + MOCK_V2_STRIDE - 1u] == (uint8_t)(0xA0u + f));
-    }
-
-    /* 校验 WAV 最终 44B 头及 offset 44 起全部 10240 B (跨 Seek(0) 覆盖后前导 4052 B 无损!) */
-    uint32_t wav_riff_sz = 0u, wav_data_sz = 0u;
-    memcpy(&wav_riff_sz, g_v2_wav_disk + 4, 4);
-    memcpy(&wav_data_sz, g_v2_wav_disk + 40, 4);
-    assert(memcmp(g_v2_wav_disk, "RIFF", 4) == 0);
-    assert(wav_data_sz == 10240u);
-    assert(wav_riff_sz == 36u + 10240u);
-    for (uint32_t i = 0; i < 10240u; ++i) {
-        uint32_t ring_off = (12288u + i) % MOCK_V2_LPCM_SIZE;
-        uint8_t expect_b = (uint8_t)((ring_off & 0x7Fu) | 0x80u);
-        assert(g_v2_wav_disk[44u + i] == expect_b);
-    }
-
-    zvp_craw_shutdown(&ctx);
-
-    /* 校验 ZVP_CRAW_LIRO_RAW_W0 (16-bit uncompressed Bayer) 与 8B 对齐宽 (1161->1164) 头部透传 */
-    g_mock_slot_seq_movie = ZVP_AVCAM_ORIG_SEQ_MOVIE;
-    memset(g_mock_craw_shm, 0, sizeof(g_mock_craw_shm));
-    memset(g_v2_raw_disk, 0, sizeof(g_v2_raw_disk));
-    zvp_craw_init(&ctx, &ops);
-    ctx.frame_bytes = MOCK_V2_STRIDE;
-    assert(zvp_craw_set_mode(&ctx, ZVP_CRAW_LIRO_RAW_W0) == 0);
-    assert(ctx.mode == ZVP_CRAW_LIRO_RAW_W0);
-    /* 验证 target_enc_type=1 -> bpp=16 元数据透传与 16-bit RAW 头写出 */
-    shm = (zvp_craw_shm_t *)(void *)g_mock_craw_shm;
-    shm->frame_stride = MOCK_V2_STRIDE;
-    shm->slot_count = MOCK_V2_RING_SLOTS;
-    shm->target_w = (((1161u * 2u) + 7u) & ~7u) >> 1;
-    shm->target_h = 504u;
-    shm->target_enc_type = 1u;
-    shm->rec_state = 1u;
-    shm->write_seq = 1u;
-    memset(&g_v2_ring_mem[0], 0x5Au, MOCK_V2_STRIDE);
-    assert(zvp_craw_drainer_step(&ctx) == 0);
-    assert(ctx.clip_frames == 1u);
-    shm->rec_state = 0u;
-    assert(zvp_craw_drainer_step(&ctx) == 0);
-    memcpy(&out_fhdr, g_v2_raw_disk, sizeof(out_fhdr));
-    assert(out_fhdr.width == 1164u && out_fhdr.height == 504u);
-    assert(out_fhdr.bpp == 16u && out_fhdr.enc_type == 1u);
-    zvp_craw_shutdown(&ctx);
-}
-
+#if ZVP_FEAT_LUT
 /* ============================================================================
  * Custom LUT (LIRO Hook + Ping-Pong SHM + ZPLOOK01 + zvp_color.cfg) 阶段3 单元测试
  * ========================================================================== */
@@ -1827,20 +1246,28 @@ static void wr_le32_test(uint8_t *p, uint32_t v)
     p[3] = (uint8_t)((v >> 24) & 0xffu);
 }
 
+static uint32_t rd_le32_test(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
 static size_t build_test_sd_bundle(uint8_t *out_buf)
 {
     const uint32_t count = 3u;
+    const uint32_t src_esz = rd_le32_test(g_zvp_zplook_default_blob + 16u);
     size_t total = ZVP_LUT_BUNDLE_HEADER + count * ZVP_LUT_BUNDLE_ENTRY + 4u;
     memcpy(out_buf, g_zvp_zplook_default_blob, ZVP_LUT_BUNDLE_HEADER);
+    wr_le32_test(out_buf + 8u, 1u);
     wr_le32_test(out_buf + 12u, count);
+    wr_le32_test(out_buf + 16u, ZVP_LUT_BUNDLE_ENTRY);
 
     /* 第 1 槽：自定义滤镜 "custom-2383" / "Kodak2383" / "K2383"；第 2 槽保留 "fuji-nc" (entry 20)；第 3 槽保留 "ricoh-gr-pos" (entry 25) */
     uint8_t *e0 = out_buf + ZVP_LUT_BUNDLE_HEADER;
     uint8_t *e1 = e0 + ZVP_LUT_BUNDLE_ENTRY;
     uint8_t *e2 = e1 + ZVP_LUT_BUNDLE_ENTRY;
-    memcpy(e0, g_zvp_zplook_default_blob + ZVP_LUT_BUNDLE_HEADER + 0u * ZVP_LUT_BUNDLE_ENTRY, ZVP_LUT_BUNDLE_ENTRY);
-    memcpy(e1, g_zvp_zplook_default_blob + ZVP_LUT_BUNDLE_HEADER + 20u * ZVP_LUT_BUNDLE_ENTRY, ZVP_LUT_BUNDLE_ENTRY);
-    memcpy(e2, g_zvp_zplook_default_blob + ZVP_LUT_BUNDLE_HEADER + 25u * ZVP_LUT_BUNDLE_ENTRY, ZVP_LUT_BUNDLE_ENTRY);
+    memcpy(e0, g_zvp_zplook_default_blob + ZVP_LUT_BUNDLE_HEADER + 0u * src_esz, 2600u);
+    memcpy(e1, g_zvp_zplook_default_blob + ZVP_LUT_BUNDLE_HEADER + 20u * src_esz, 2600u);
+    memcpy(e2, g_zvp_zplook_default_blob + ZVP_LUT_BUNDLE_HEADER + 25u * src_esz, 2600u);
 
     memset(e0, 0, 104u);
     snprintf((char *)e0, 32u, "custom-2383");
@@ -1882,8 +1309,12 @@ static void init_default_lut_ops(zvp_lut_platform_ops_t *ops)
     ops->apply_dcv_mode      = mock_lut_apply_dcv_mode;
     ops->hook_blob_data      = g_zvp_color_hook_blob;
     ops->hook_blob_len       = ZVP_COLOR_BLOB_SIZE;
-    ops->default_bundle_data = g_zvp_zplook_default_blob;
-    ops->default_bundle_len  = G_ZVP_ZPLOOK_DEFAULT_BLOB_SIZE;
+    ops->default_bundle_data   = g_zvp_zplook_default_blob;
+    ops->default_bundle_len    = G_ZVP_ZPLOOK_DEFAULT_BLOB_SIZE;
+#if ZVP_FEAT_LUT_LEGACY_V1
+    ops->legacy_v1_bundle_data = g_zvp_zplook_legacy_v1_blob;
+    ops->legacy_v1_bundle_len  = G_ZVP_ZPLOOK_LEGACY_V1_BLOB_SIZE;
+#endif
 }
 
 static void test_lut_core_and_bundle(void)
@@ -1896,10 +1327,10 @@ static void test_lut_core_and_bundle(void)
     zvp_lut_ctx_t ctx;
     zvp_lut_init(&ctx, &ops);
 
-    /* 1. 首次开机默认关闭 LUT: 释放内置 56 款 ZPLOOK01 至闪存，延迟安装 LIRO Hook */
+    /* 1. 首次开机默认关闭 LUT: 释放内置 67 款 ZPLOOK01 至闪存，延迟安装 LIRO Hook */
     assert(zvp_lut_boot_activate(&ctx) == 0);
     assert(ctx.bundle_ready && ctx.bundle_from_embedded);
-    assert(ctx.num_slots == 57u);
+    assert(ctx.num_slots == 68u);
     assert(ctx.active_sel == 0u);
     assert(!ctx.hook_installed && g_mock_lut_phys_writes == 0);
     assert(g_mock_lut_bundle_disk_len == G_ZVP_ZPLOOK_DEFAULT_BLOB_SIZE);
@@ -1908,7 +1339,7 @@ static void test_lut_core_and_bundle(void)
     g_mock_lut_bundle_disk[100] ^= 0x5Au;
     assert(zvp_lut_load_bundle_and_cfg(&ctx) == 0);
     assert(ctx.bundle_from_embedded);
-    assert(ctx.num_slots == 57u);
+    assert(ctx.num_slots == 68u);
 
     /* 3. 选中第 21 款 ClassicNeg: 触发按需安装 LIRO Hook + 写入 Ping-Pong SHM + 预览刷新 + 写 zvp_color.cfg */
     assert(strcmp(ctx.look_ids[21], "fuji-nc") == 0);
@@ -1976,8 +1407,9 @@ static void test_lut_core_and_bundle(void)
     assert(!ctx.cfg_dirty);
     assert(g_mock_lut_cfg_disk_len == sizeof(zvp_lut_cfg_disk_t));
 
-    /* 7. 三级独立微调: 改 7 项参数 / 锐度(-5再减回原生) / 取消回滚 / 保存持久化 */
+    /* 7. 三级独立微调: 改 7 项参数 / 锐度(-5再减保持钳位-5, 0为默认) / 取消回滚 / 保存持久化 */
     assert(!zvp_lut_slot_is_modified(&ctx, 4u));
+    assert(ctx.sharpness[4] == 0);
     assert(zvp_lut_begin_fine_tune(&ctx, 4u) == 0);
     assert(ctx.fine_editing && ctx.fine_sel == 4u);
     assert(zvp_lut_adjust_param_step(&ctx, ZVP_LUT_PARAM_CONTRAST, 2) == 0);
@@ -1988,9 +1420,10 @@ static void test_lut_core_and_bundle(void)
     assert(zvp_lut_slot_is_modified(&ctx, 4u));
     ctx.sharpness[4] = ZVP_LUT_SHARPNESS_MIN;
     assert(zvp_lut_adjust_param_step(&ctx, ZVP_LUT_PARAM_SHARPNESS, -1) == 0);
-    assert(ctx.sharpness[4] == ZVP_LUT_SHARPNESS_NATIVE);
+    assert(ctx.sharpness[4] == ZVP_LUT_SHARPNESS_MIN);
     assert(zvp_lut_cancel_fine_tune(&ctx) == 0);
     assert(!ctx.fine_editing);
+    assert(ctx.sharpness[4] == 0);
     assert(!zvp_lut_slot_is_modified(&ctx, 4u));
 
     /* 再次进入并修改对比度 +3 & 阴影 -2 -> 保存并重启验证 */
@@ -2016,16 +1449,24 @@ static void test_lut_core_and_bundle(void)
     zvp_lut_sd_item_t sd_items[ZVP_LUT_SD_MAX_ITEMS];
     uint32_t sd_cnt = 0u;
     assert(zvp_lut_scan_sd_bundles(&ctx, sd_items, ZVP_LUT_SD_MAX_ITEMS, &sd_cnt) == 0);
+#if ZVP_FEAT_LUT_LEGACY_V1
+    assert(sd_cnt == 3u);
+    assert(!sd_items[0].is_embedded && sd_items[0].look_count == 3u);
+    assert(sd_items[1].is_embedded && sd_items[1].look_count == 67u);
+    assert(sd_items[2].is_embedded && sd_items[2].look_count == 56u &&
+           strcmp(sd_items[2].path, ZVP_LUT_EMBED_LEGACY_V1_PATH) == 0);
+#else
     assert(sd_cnt == 2u);
     assert(!sd_items[0].is_embedded && sd_items[0].look_count == 3u);
-    assert(sd_items[1].is_embedded && sd_items[1].look_count == 56u);
+    assert(sd_items[1].is_embedded && sd_items[1].look_count == 67u);
+#endif
 
     /* 8a. 损坏的 SD 卡包校验失败时不得破坏现行 SHM 与目录状态 */
     uint32_t old_digest = ctx.bundle_digest;
     uint32_t old_gen = g_mock_color_shm.generation;
     g_mock_lut_sd_disk[ZVP_LUT_BUNDLE_HEADER + 120u] ^= 0x33u;
     assert(zvp_lut_hot_import_item(&ctx, &sd_items[0]) < 0);
-    assert(ctx.bundle_digest == old_digest && ctx.num_slots == 57u && ctx.active_sel == 4u);
+    assert(ctx.bundle_digest == old_digest && ctx.num_slots == 68u && ctx.active_sel == 4u);
     assert(g_mock_color_shm.generation == old_gen);
 
     /* 8b. 恢复有效 SD 包后正常热导入 3 款自定义包 -> 原子切至 Kodak2383 并刷新 SHM */
@@ -2039,42 +1480,78 @@ static void test_lut_core_and_bundle(void)
     assert(g_mock_color_shm.generation == old_gen + 1u);
     assert(g_mock_lut_bundle_disk_len == g_mock_lut_sd_disk_len);
 
-    /* 8c. 一键恢复内置默认 56 款 */
+    /* 8c. 一键恢复内置默认 67 款 */
     assert(zvp_lut_hot_import_item(&ctx, &sd_items[1]) == 0);
-    assert(ctx.bundle_from_embedded && ctx.num_slots == 57u && ctx.active_sel == 1u);
+    assert(ctx.bundle_from_embedded && ctx.num_slots == 68u && ctx.active_sel == 1u);
     assert(ctx.active_embed_kind == 1u);
 
-    /* 8d. 启用内置富士12 + 阿莱10 包: 扫描展示三内置包并可热切至富士与阿莱各预设 */
-    ops.fuji12_bundle_data = g_zvp_zplook_fuji12_blob;
-    ops.fuji12_bundle_len  = G_ZVP_ZPLOOK_FUJI12_BLOB_SIZE;
-    ops.arri10_bundle_data = g_zvp_zplook_arri10_blob;
-    ops.arri10_bundle_len  = G_ZVP_ZPLOOK_ARRI10_BLOB_SIZE;
+    /* 8d. 可选附加扩展包（如外部测试包）：验证单默认包仅 1 项内置，挂载可选包后亦可正常热切 */
+    static uint8_t mock_opt_sub1[ZVP_LUT_BUNDLE_HEADER + 2u * ZVP_LUT_BUNDLE_ENTRY_V2 + 4u];
+    static uint8_t mock_opt_sub2[ZVP_LUT_BUNDLE_HEADER + 1u * ZVP_LUT_BUNDLE_ENTRY_V2 + 4u];
+    {
+        const uint32_t src_esz = rd_le32_test(g_zvp_zplook_default_blob + 16u);
+        memcpy(mock_opt_sub1, g_zvp_zplook_default_blob, ZVP_LUT_BUNDLE_HEADER);
+        wr_le32_test(mock_opt_sub1 + 12u, 2u);
+        memcpy(mock_opt_sub1 + ZVP_LUT_BUNDLE_HEADER,
+               g_zvp_zplook_default_blob + ZVP_LUT_BUNDLE_HEADER + 18u * src_esz, src_esz); /* fuji-eterna */
+        memcpy(mock_opt_sub1 + ZVP_LUT_BUNDLE_HEADER + src_esz,
+               g_zvp_zplook_default_blob + ZVP_LUT_BUNDLE_HEADER + 0u * src_esz, src_esz);  /* zve10m2-st */
+        wr_le32_test(mock_opt_sub1 + sizeof(mock_opt_sub1) - 4u,
+                     zvp_lut_crc32(mock_opt_sub1, sizeof(mock_opt_sub1) - 4u));
+
+        memcpy(mock_opt_sub2, g_zvp_zplook_default_blob, ZVP_LUT_BUNDLE_HEADER);
+        wr_le32_test(mock_opt_sub2 + 12u, 1u);
+        memcpy(mock_opt_sub2 + ZVP_LUT_BUNDLE_HEADER,
+               g_zvp_zplook_default_blob + ZVP_LUT_BUNDLE_HEADER + 43u * src_esz, src_esz); /* arri-neutral */
+        wr_le32_test(mock_opt_sub2 + sizeof(mock_opt_sub2) - 4u,
+                     zvp_lut_crc32(mock_opt_sub2, sizeof(mock_opt_sub2) - 4u));
+    }
+    ops.fuji12_bundle_data = mock_opt_sub1;
+    ops.fuji12_bundle_len  = sizeof(mock_opt_sub1);
+    ops.arri10_bundle_data = mock_opt_sub2;
+    ops.arri10_bundle_len  = sizeof(mock_opt_sub2);
     ctx.ops = ops;
     assert(zvp_lut_scan_sd_bundles(&ctx, sd_items, ZVP_LUT_SD_MAX_ITEMS, &sd_cnt) == 0);
-    assert(sd_cnt == 4u);
+#if ZVP_FEAT_LUT_LEGACY_V1
+    const uint32_t opt1_idx = 3u;
+    const uint32_t opt2_idx = 4u;
+    const uint32_t opt_total = 5u;
+    assert(sd_cnt == opt_total);
     assert(!sd_items[0].is_embedded && !sd_items[0].is_current);
-    assert(sd_items[1].is_embedded && sd_items[1].look_count == 56u && sd_items[1].is_current);
-    assert(sd_items[2].is_embedded && sd_items[2].look_count == 12u && !sd_items[2].is_current);
-    assert(sd_items[3].is_embedded && sd_items[3].look_count == 10u && !sd_items[3].is_current);
+    assert(sd_items[1].is_embedded && sd_items[1].look_count == 67u && sd_items[1].is_current);
+    assert(sd_items[2].is_embedded && sd_items[2].look_count == 56u && !sd_items[2].is_current);
+    assert(sd_items[opt1_idx].is_embedded && sd_items[opt1_idx].look_count == 2u && !sd_items[opt1_idx].is_current);
+    assert(sd_items[opt2_idx].is_embedded && sd_items[opt2_idx].look_count == 1u && !sd_items[opt2_idx].is_current);
+#else
+    const uint32_t opt1_idx = 2u;
+    const uint32_t opt2_idx = 3u;
+    const uint32_t opt_total = 4u;
+    assert(sd_cnt == opt_total);
+    assert(!sd_items[0].is_embedded && !sd_items[0].is_current);
+    assert(sd_items[1].is_embedded && sd_items[1].look_count == 67u && sd_items[1].is_current);
+    assert(sd_items[opt1_idx].is_embedded && sd_items[opt1_idx].look_count == 2u && !sd_items[opt1_idx].is_current);
+    assert(sd_items[opt2_idx].is_embedded && sd_items[opt2_idx].look_count == 1u && !sd_items[opt2_idx].is_current);
+#endif
 
-    assert(zvp_lut_hot_import_item(&ctx, &sd_items[2]) == 0);
+    assert(zvp_lut_hot_import_item(&ctx, &sd_items[opt1_idx]) == 0);
     assert(ctx.bundle_from_embedded && ctx.active_embed_kind == 2u);
-    assert(ctx.num_slots == 13u);
-    assert(strcmp(ctx.look_ids[7], "fuji-eterna") == 0);
-    assert(strcmp(ctx.look_ids[8], "fuji-reala") == 0);
-    assert(strcmp(ctx.look_ids[11], "fuji-ebb") == 0);
-    assert(strcmp(ctx.look_ids[12], "zv1m2-st") == 0);
+    assert(ctx.num_slots == 3u);
+    assert(strcmp(ctx.look_ids[1], "fuji-eterna") == 0);
+    assert(strcmp(ctx.look_ids[2], "zve10m2-st") == 0);
+    assert(strcmp(ctx.look_names[2], "ST") == 0);
 
-    assert(zvp_lut_hot_import_item(&ctx, &sd_items[3]) == 0);
+    assert(zvp_lut_hot_import_item(&ctx, &sd_items[opt2_idx]) == 0);
     assert(ctx.bundle_from_embedded && ctx.active_embed_kind == 3u);
-    assert(ctx.num_slots == 11u);
+    assert(ctx.num_slots == 2u);
     assert(strcmp(ctx.look_names[1], "Neutral") == 0);
-    assert(strcmp(ctx.look_names[2], "Bleach") == 0);
-    assert(strcmp(ctx.look_names[3], "Eastman") == 0);
-    assert(strcmp(ctx.look_names[5], "Eterna") == 0);
-    assert(strcmp(ctx.look_names[10], "VisionTeal") == 0);
     assert(zvp_lut_scan_sd_bundles(&ctx, sd_items, ZVP_LUT_SD_MAX_ITEMS, &sd_cnt) == 0);
-    assert(sd_cnt == 4u && !sd_items[1].is_current && !sd_items[2].is_current && sd_items[3].is_current);
+    assert(sd_cnt == opt_total && !sd_items[1].is_current &&
+           !sd_items[opt1_idx].is_current && sd_items[opt2_idx].is_current);
+    ops.fuji12_bundle_data = NULL;
+    ops.fuji12_bundle_len  = 0u;
+    ops.arri10_bundle_data = NULL;
+    ops.arri10_bundle_len  = 0u;
+    ctx.ops = ops;
 
     /* 8e. 模拟闪存损坏或非法 Magic 格式包：启动时安全拒绝并自动替换为内置 ZPLOOK01 */
     memcpy(g_mock_lut_bundle_disk, "BADMAGIC", 8u);
@@ -2082,17 +1559,72 @@ static void test_lut_core_and_bundle(void)
     zvp_lut_init(&ctx, &ops);
     assert(zvp_lut_boot_activate(&ctx) == 0);
     assert(ctx.bundle_from_embedded && ctx.active_embed_kind == 1u);
-    assert(ctx.num_slots == 57u);
+    assert(ctx.num_slots == 68u);
     assert(strcmp(ctx.look_ids[44], "arri-neutral") == 0 && strcmp(ctx.look_names[44], "Neutral") == 0);
     assert(strcmp(ctx.look_ids[53], "arri-visionteal") == 0 && strcmp(ctx.look_names[53], "VisionTeal") == 0);
     assert(strcmp(ctx.look_ids[54], "hasselblad-natural") == 0 && strcmp(ctx.look_short_names[54], "Hassel") == 0);
     assert(strcmp(ctx.look_ids[55], "hasselblad-x2d") == 0 && strcmp(ctx.look_short_names[55], "HNCS+") == 0);
     assert(strcmp(ctx.look_ids[56], "hasselblad-hncsf") == 0 && strcmp(ctx.look_names[56], "HNCS") == 0 && strcmp(ctx.look_short_names[56], "HNCS") == 0);
+    assert(strcmp(ctx.look_ids[57], "leica-classic") == 0 && strcmp(ctx.look_short_names[57], "L-Cls") == 0);
+    assert(strcmp(ctx.look_ids[63], "red-achromic") == 0 && strcmp(ctx.look_short_names[63], "RED-BW") == 0);
+    assert(strcmp(ctx.look_ids[64], "cineon-2383") == 0 && strcmp(ctx.look_short_names[64], "2383") == 0);
+    assert(strcmp(ctx.look_ids[66], "fuji-acros") == 0 && strcmp(ctx.look_short_names[66], "ACROS") == 0);
+    assert(strcmp(ctx.look_ids[67], "nikon-nlog709") == 0 && strcmp(ctx.look_short_names[67], "NLog") == 0);
     assert(memcmp(g_mock_lut_bundle_disk, g_zvp_zplook_default_blob, G_ZVP_ZPLOOK_DEFAULT_BLOB_SIZE) == 0);
     /* 二次冷启动时已持久化的新版默认包不得误触发 stale_builtin，须直接走闪存缓存并保持 embed_kind==1 */
     zvp_lut_init(&ctx, &ops);
     assert(zvp_lut_boot_activate(&ctx) == 0);
     assert(!ctx.bundle_from_embedded && ctx.active_embed_kind == 1u);
+
+    /* 8e1. 模拟旧版 56 款 V2 默认包升级：冷启动应自动识别 stale_builtin 并无缝迁移至 67 款新版 */
+    {
+        static uint8_t old_v2_56[ZVP_LUT_BUNDLE_HEADER + 56u * ZVP_LUT_BUNDLE_ENTRY_V2 + 4u];
+        memcpy(old_v2_56, g_zvp_zplook_default_blob, ZVP_LUT_BUNDLE_HEADER + 56u * ZVP_LUT_BUNDLE_ENTRY_V2);
+        wr_le32_test(old_v2_56 + 12u, 56u);
+        wr_le32_test(old_v2_56 + sizeof(old_v2_56) - 4u,
+                     zvp_lut_crc32(old_v2_56, sizeof(old_v2_56) - 4u));
+        memcpy(g_mock_lut_bundle_disk, old_v2_56, sizeof(old_v2_56));
+        g_mock_lut_bundle_disk_len = sizeof(old_v2_56);
+        zvp_lut_init(&ctx, &ops);
+        assert(zvp_lut_boot_activate(&ctx) == 0);
+        assert(ctx.bundle_from_embedded && ctx.num_slots == 68u);
+        assert(g_mock_lut_bundle_disk_len == G_ZVP_ZPLOOK_DEFAULT_BLOB_SIZE);
+    }
+
+#if ZVP_FEAT_LUT_LEGACY_V1
+    /* 8e2. 内置 V1 / V2 双版本切换与持久化，及老用户无标志 V1 自动升 V2 */
+    assert(zvp_lut_scan_sd_bundles(&ctx, sd_items, ZVP_LUT_SD_MAX_ITEMS, &sd_cnt) == 0);
+    assert(sd_cnt == 3u && sd_items[2].is_embedded &&
+           strcmp(sd_items[2].path, ZVP_LUT_EMBED_LEGACY_V1_PATH) == 0);
+    assert(zvp_lut_hot_import_item(&ctx, &sd_items[2]) == 0);
+    assert(ctx.bundle_from_embedded && ctx.active_embed_kind == 4u);
+    assert(g_mock_lut_bundle_disk_len == G_ZVP_ZPLOOK_LEGACY_V1_BLOB_SIZE);
+    assert(strcmp(ctx.look_ids[1], "zv1m2-st") == 0);
+
+    /* 主动切到 V1 后重启：应持久化保留 V1 而不被 stale_builtin 自动覆盖为 V2 */
+    zvp_lut_init(&ctx, &ops);
+    assert(zvp_lut_boot_activate(&ctx) == 0);
+    assert(!ctx.bundle_from_embedded && ctx.active_embed_kind == 4u);
+    assert(strcmp(ctx.look_ids[1], "zv1m2-st") == 0);
+    assert(zvp_lut_scan_sd_bundles(&ctx, sd_items, ZVP_LUT_SD_MAX_ITEMS, &sd_cnt) == 0);
+    assert(sd_cnt == 3u && !sd_items[1].is_current && sd_items[2].is_current);
+
+    /* 切回 V2 后重启：标志清除并保持 V2 */
+    assert(zvp_lut_hot_import_item(&ctx, &sd_items[1]) == 0);
+    assert(ctx.bundle_from_embedded && ctx.active_embed_kind == 1u);
+    zvp_lut_init(&ctx, &ops);
+    assert(zvp_lut_boot_activate(&ctx) == 0);
+    assert(!ctx.bundle_from_embedded && ctx.active_embed_kind == 1u);
+
+    /* 模拟老用户磁盘保留 V1 包但 cfg 无显式 V1 标志：冷启动须自动迁移至 V2 */
+    memcpy(g_mock_lut_bundle_disk, g_zvp_zplook_legacy_v1_blob, G_ZVP_ZPLOOK_LEGACY_V1_BLOB_SIZE);
+    g_mock_lut_bundle_disk_len = G_ZVP_ZPLOOK_LEGACY_V1_BLOB_SIZE;
+    g_mock_lut_cfg_disk_len = 0u;
+    zvp_lut_init(&ctx, &ops);
+    assert(zvp_lut_boot_activate(&ctx) == 0);
+    assert(ctx.bundle_from_embedded && ctx.active_embed_kind == 1u);
+    assert(g_mock_lut_bundle_disk_len == G_ZVP_ZPLOOK_DEFAULT_BLOB_SIZE);
+#endif
 
     /* 8f. 同 CRC32 碰撞保护: 即使新旧包 digest 碰巧相等，只要字节不同，hot_import 仍须执行物理 SHM 更新 */
     assert(zvp_lut_hot_import_bytes(&ctx, g_mock_lut_sd_disk, g_mock_lut_sd_disk_len, 1, false) == 0);
@@ -2106,6 +1638,8 @@ static void test_lut_core_and_bundle(void)
     assert(strcmp(ctx.look_ids[43], "leica-m8") == 0);
 
     /* 8g. UI 简写映射: 富士/理光/索尼/松下/宾徕按 ID 与原名双匹配简写，自定义包原样透传 */
+    assert(strcmp(zvp_lut_short_display_name("zve10m2-st", "ST"), "ST") == 0);
+    assert(strcmp(zvp_lut_short_display_name("zve10m2-vv", "VV"), "VV") == 0);
     assert(strcmp(zvp_lut_short_display_name("zv1m2-vv", "M2_VV"), "VV") == 0);
     assert(strcmp(zvp_lut_short_display_name("fuji-cc", "ClassicChrome"), "CC") == 0);
     assert(strcmp(zvp_lut_short_display_name("fuji-nc", "ClassicNeg"), "NC") == 0);
@@ -2120,6 +1654,12 @@ static void test_lut_core_and_bundle(void)
     assert(strcmp(zvp_lut_short_display_name("g9m2-leica-mono", "G9_LeicaMono"), "G9LM") == 0);
     assert(strcmp(zvp_lut_short_display_name("pentax-vibrant", "PX_Vibrant"), "PXV") == 0);
     assert(strcmp(zvp_lut_short_display_name("leica-m8", "Leica_M8"), "M8") == 0);
+    assert(strcmp(zvp_lut_short_display_name("leica-classic", "Leica_Classic"), "L-Cls") == 0);
+    assert(strcmp(zvp_lut_short_display_name("cineon-2383", "Kodak_2383"), "2383") == 0);
+    assert(strcmp(zvp_lut_short_display_name("fuji-acros", "Acros"), "ACROS") == 0);
+    assert(strcmp(zvp_lut_short_display_name("red-achromic", "RED_Achromic"), "RED-BW") == 0);
+    assert(zvp_lut_look_is_monochrome("fuji-acros", NULL));
+    assert(zvp_lut_look_is_monochrome("red-achromic", NULL));
     assert(strcmp(zvp_lut_short_display_name("custom-new-id", "ClassicChrome"), "CC") == 0);
     assert(strcmp(zvp_lut_short_display_name("custom-2383", "Kodak2383"), "Kodak2383") == 0);
 
@@ -2164,7 +1704,9 @@ static void test_lut_core_and_bundle(void)
     ctx.grain[21] = 0u;
     assert(zvp_lut_select_slot(&ctx, 0u, true, true) == 0);
 }
+#endif /* ZVP_FEAT_LUT */
 
+#if ZVP_FEAT_NATIVE_TOUCH
 #include "zvp_menu_touch.h"
 
 static void test_menu_touch_logic(void)
@@ -2256,6 +1798,157 @@ static void test_menu_touch_logic(void)
     assert(!zvp_menu_touch_is_fn_grid_state(3u));
 }
 
+/* 回放图层栈顶层活跃视图判定。
+ * roles 与 ViewManager.layers_arr 同序：索引 0 = 最底层，count-1 = 最顶层。
+ *
+ * 真机 bug 现场：删除一张图 → ViewDeleteThis4Single 确认框关闭后，它的图层槽位
+ * 仍留在 layers_arr 顶层但 `[view+4] == 0`（非激活）。旧实现「遇到第一个非空
+ * wrap 就判否」被这个残留槽位永久挡住，对焦框再也不回来，必须退出重进回放。 */
+static void test_menu_touch_top_layer(void)
+{
+    const uint8_t SKIP = (uint8_t)ZVP_MTF_LAYER_SKIP;
+    const uint8_t TGT  = (uint8_t)ZVP_MTF_LAYER_TARGET;
+    const uint8_t ACT  = (uint8_t)ZVP_MTF_LAYER_ACTIVE;
+
+    /* 1. 底层为单图预览、上层全是空槽位 → 目标就是最顶层活跃视图 */
+    {
+        const uint8_t r[] = { SKIP, TGT, SKIP };
+        assert(zvp_mtf_resolve_top_layer(r, 3) == ZVP_MTF_LAYER_TARGET);
+    }
+
+    /* 2. 只有一层且就是目标 */
+    {
+        const uint8_t r[] = { TGT };
+        assert(zvp_mtf_resolve_top_layer(r, 1) == ZVP_MTF_LAYER_TARGET);
+    }
+
+    /* 3. 删图后的现场：顶层残留一个已关闭视图（st=0），必须跳过 → 仍显示 */
+    {
+        const uint8_t r[] = { SKIP, TGT, SKIP, SKIP };
+        assert(zvp_mtf_resolve_top_layer(r, 4) == ZVP_MTF_LAYER_TARGET);
+    }
+    /* 连续两个残留层也要能穿透（确认框 + Caution 叠加过的情况） */
+    {
+        const uint8_t r[] = { TGT, SKIP, SKIP, SKIP, SKIP };
+        assert(zvp_mtf_resolve_top_layer(r, 5) == ZVP_MTF_LAYER_TARGET);
+    }
+
+    /* 4. 高层有活跃的放大 / 删除确认框 / 菜单 / 九宫格 → 必须隐藏 */
+    {
+        const uint8_t r[] = { SKIP, TGT, ACT };
+        assert(zvp_mtf_resolve_top_layer(r, 3) == ZVP_MTF_LAYER_ACTIVE);
+    }
+    /* 活跃层在中间、上面还压着残留层：结论仍然是隐藏（残留层不改变判定） */
+    {
+        const uint8_t r[] = { TGT, ACT, SKIP, SKIP };
+        assert(zvp_mtf_resolve_top_layer(r, 4) == ZVP_MTF_LAYER_ACTIVE);
+    }
+    /* 两个活跃层：取最上面那个（同为 ACTIVE，语义一致） */
+    {
+        const uint8_t r[] = { TGT, ACT, ACT };
+        assert(zvp_mtf_resolve_top_layer(r, 3) == ZVP_MTF_LAYER_ACTIVE);
+    }
+
+    /* 5. 目标层在活跃层上方（放大退出后残留的放大层在下、预览在上）→ 显示 */
+    {
+        const uint8_t r[] = { ACT, TGT, SKIP };
+        assert(zvp_mtf_resolve_top_layer(r, 3) == ZVP_MTF_LAYER_TARGET);
+    }
+
+    /* 6. 整栈没有活跃层 / 目标不在栈里 → SKIP（Fail-Closed） */
+    {
+        const uint8_t r[] = { SKIP, SKIP, SKIP };
+        assert(zvp_mtf_resolve_top_layer(r, 3) == ZVP_MTF_LAYER_SKIP);
+    }
+    {
+        const uint8_t r[] = { SKIP, ACT, SKIP };   /* ACT 下面没有目标 */
+        assert(zvp_mtf_resolve_top_layer(r, 3) == ZVP_MTF_LAYER_ACTIVE);
+    }
+
+    /* 7. 边界：空指针 / 非正 count 一律 SKIP，不得越界读 */
+    assert(zvp_mtf_resolve_top_layer(NULL, 4) == ZVP_MTF_LAYER_SKIP);
+    assert(zvp_mtf_resolve_top_layer(NULL, 0) == ZVP_MTF_LAYER_SKIP);
+    {
+        const uint8_t r[] = { TGT };
+        assert(zvp_mtf_resolve_top_layer(r, 0) == ZVP_MTF_LAYER_SKIP);
+        assert(zvp_mtf_resolve_top_layer(r, -1) == ZVP_MTF_LAYER_SKIP);
+    }
+}
+
+/* 回放单图预览可见性（zvp_mtf_pb_preview_visible）。
+ *
+ * 真机 bug 现场（第七轮日志实证）：删除一张图后，ViewSinglePb 被相机重新挂进
+ * 上层容器视图——layer[1] 的 cur_idx 变成 -1，pb 槽位仍在 entries[14] 且虚表
+ * 不变（0x177178a8），wrap 与 st 重建（st 由 1 变 5）。于是
+ * get_topmost_pb_view() 扫完 layers_arr 直接 NOTFOUND 返回 0，
+ * 「最顶层活跃视图必须是 pb」这条判据永远不成立 → 对焦框永久消失。
+ *
+ * 修法：判据 A（在栈上）保持原样；判据 B（不在栈上）回退原厂状态。
+ * 这里的用例把两条分支的边界全部钉死，尤其确认回退不会把框画到
+ * 九宫格索引 / 放大 / 菜单 / 确认框上面，也不会在符号缺失时误开。 */
+static void test_menu_touch_pb_visible(void)
+{
+    const zvp_mtf_pb_miss_t NONE     = ZVP_MTF_PB_MISS_NONE;
+    const zvp_mtf_pb_miss_t BADVM    = ZVP_MTF_PB_MISS_BADVM;
+    const zvp_mtf_pb_miss_t SETMENU  = ZVP_MTF_PB_MISS_SETMENU;
+    const zvp_mtf_pb_miss_t ZOOM     = ZVP_MTF_PB_MISS_ZOOM;
+    const zvp_mtf_pb_miss_t NOTFOUND = ZVP_MTF_PB_MISS_NOTFOUND;
+
+    /* ---- 判据 A：视图还在图层栈上，只认「最顶层活跃视图就是它」 ---- */
+    /* 正常单图预览（健康基线 pb_ok）：不管原厂符号是否解析都要显示 */
+    assert(zvp_mtf_pb_preview_visible(true, true, NONE, 16, false, false, true));
+    assert(zvp_mtf_pb_preview_visible(true, true, NONE, -1, false, false, false));
+    /* 上方压着活跃的放大 / 菜单 / 九宫格 / 确认框 → 隐藏 */
+    assert(!zvp_mtf_pb_preview_visible(true, false, NONE, 16, false, false, true));
+    /* 判据 A 不受 miss 取值影响（hit 非 0 时 miss 必为 NONE，这里只是加固） */
+    assert(zvp_mtf_pb_preview_visible(true, true, NOTFOUND, 16, false, false, true));
+
+    /* ---- 判据 B：不在栈上（删图后视图被容器重挂） ---- */
+    /* 删图自动切到下一张：pbBase=16、菜单/确认框关、回放中 → 立刻恢复 */
+    assert(zvp_mtf_pb_preview_visible(false, false, NOTFOUND, 16, false, false, true));
+    /* 取消删除后同理（状态与上面完全一致，确认框关闭即恢复） */
+    assert(zvp_mtf_pb_preview_visible(false, false, NOTFOUND, 16, false, false, true));
+
+    /* 退出回放（取景/其它模式）：pbBase 可能滞后一帧，必须隐藏 */
+    assert(!zvp_mtf_pb_preview_visible(false, false, NOTFOUND, 16, false, false, false));
+    /* 原生菜单打开 */
+    assert(!zvp_mtf_pb_preview_visible(false, false, NOTFOUND, 16, true, false, true));
+    /* 删除确认框（Caution）弹出 */
+    assert(!zvp_mtf_pb_preview_visible(false, false, NOTFOUND, 16, false, true, true));
+
+    /* 九宫格索引 / 其它回放基底：原厂明确报 0x20 或其它值 → 隐藏 */
+    assert(!zvp_mtf_pb_preview_visible(false, false, NOTFOUND, 0x20, false, false, true));
+    assert(!zvp_mtf_pb_preview_visible(false, false, NOTFOUND, 0x00, false, false, true));
+    assert(!zvp_mtf_pb_preview_visible(false, false, NOTFOUND, 0x11, false, false, true));
+    /* 符号未解析（-1）→ Fail-Closed，绝不靠猜 */
+    assert(!zvp_mtf_pb_preview_visible(false, false, NOTFOUND, -1, false, false, true));
+
+    /* 被活跃的放大 / 原生菜单明确挡下：原因码不是 NOTFOUND，回退不成立 */
+    assert(!zvp_mtf_pb_preview_visible(false, false, ZOOM, 16, false, false, true));
+    assert(!zvp_mtf_pb_preview_visible(false, false, SETMENU, 16, false, false, true));
+    /* ViewManager 结构异常：连图层都读不到，一律隐藏 */
+    assert(!zvp_mtf_pb_preview_visible(false, false, BADVM, 16, false, false, true));
+    /* 不可能态（不在栈上却又没有 miss 原因）：按 Fail-Closed 处理 */
+    assert(!zvp_mtf_pb_preview_visible(false, false, NONE, 16, false, false, true));
+
+    /* ---- 判据 B 的全真值表：任一原厂条件不满足都必须隐藏 ---- */
+    for (int pb_base = -1; pb_base <= 0x21; ++pb_base) {
+        for (int menu = 0; menu <= 1; ++menu) {
+            for (int caution = 0; caution <= 1; ++caution) {
+                for (int open = 0; open <= 1; ++open) {
+                    bool expect = (pb_base == ZVP_MTF_PB_BASE_SINGLE) &&
+                                  !menu && !caution && open;
+                    bool got = zvp_mtf_pb_preview_visible(false, false, NOTFOUND, pb_base,
+                                                          menu != 0, caution != 0, open != 0);
+                    assert(got == expect);
+                }
+            }
+        }
+    }
+}
+#endif /* ZVP_FEAT_NATIVE_TOUCH */
+
+#if ZVP_FEAT_COLOR_CAL
 #include "zvp_color_cal.h"
 
 static uint8_t g_mock_vph_ram[0x1000];
@@ -2349,6 +2042,23 @@ static int mock_cal_remove_file(const char *path)
         return 0;
     }
     return -2;
+}
+
+static const char *g_mock_fc_sd_text = NULL;
+static int mock_cal_read_sd_file(const char *path, void *buf, size_t cap, size_t *out_len)
+{
+    if (!path || strcmp(path, ZVP_CAL_FC_SD_PATH) != 0 || !g_mock_fc_sd_text) {
+        return -2;
+    }
+    size_t n = strlen(g_mock_fc_sd_text);
+    if (n > cap) {
+        return -7;
+    }
+    memcpy(buf, g_mock_fc_sd_text, n);
+    if (out_len) {
+        *out_len = n;
+    }
+    return 0;
 }
 
 static void init_mock_factory_slot0(void)
@@ -2630,6 +2340,18 @@ static void test_color_cal_source_templates(void)
     assert(src9_ch0[1] == 77u);
     assert(src0_mtx[0] == 512u && src0_mtx[4] == 512u && src0_mtx[8] == 512u);
 
+    /* 高频预览步进（延迟同步源模板）：先只写 Slot0，80ms settle tick 后自动补齐源模板 */
+    assert(zvp_color_cal_toggle_compare(&ctx, 1650u) == 0); /* 退出对比恢复开启 */
+    assert(zvp_color_cal_step_param_ex(&ctx, ZVP_CAL_PARAM_TEMP, -4, false, 1700u) == 0);
+    assert(ctx.src_sync_pending);
+    assert(zvp_color_cal_needs_fast_tick(&ctx));
+    zvp_color_cal_tick(&ctx, 1720u); /* 未到 80ms，仍挂起 */
+    assert(ctx.src_sync_pending);
+    zvp_color_cal_tick(&ctx, 1790u); /* 到期自动补写 15 对源模板 */
+    assert(!ctx.src_sync_pending);
+    assert(ctx.src_patched);
+    assert(zvp_cal_pow(0.42, 1.0) == 0.42);
+
     assert(zvp_color_cal_shutdown_reset(&ctx, true) == 0);
     assert(!ctx.src_patched && !ctx.enabled);
 }
@@ -2773,6 +2495,294 @@ static void test_color_cal_multi_brightness(void)
     assert(!g_mock_cal_cfg_exists);
 }
 
+static uint32_t g_mock_sync_hw_backup_calls = 0u;
+static int mock_sync_hw_backup(void)
+{
+    g_mock_sync_hw_backup_calls++;
+    return 0;
+}
+
+static bool g_mock_hw_bright_ready = true;
+static int mock_get_bright_level_gated(uint8_t *out_level)
+{
+    if (!g_mock_hw_bright_ready || !out_level) {
+        return -1;
+    }
+    *out_level = g_mock_hw_bright;
+    return 0;
+}
+
+static void test_color_cal_sunny_persistence(void)
+{
+    memset(g_mock_src_dram, 0xAA, sizeof(g_mock_src_dram));
+    g_mock_cal_cfg_exists = false;
+    g_mock_cal_cfg_len = 0u;
+    g_mock_hw_bright = ZVP_CAL_BRIGHT_0;
+    g_mock_hw_bright_set_calls = 0u;
+    g_mock_hw_bright_ready = true;
+    g_mock_src_sel_idx = 6u;
+
+    init_mock_src_slot(ZVP_CAL_VPH_PA_SLOT0_MTX, ZVP_CAL_VPH_PA_SLOT0_LUT, 512u, 96u);
+    for (uint32_t i = 0u; i < ZVP_CAL_VPH_SRC_COUNT; i++) {
+        uint16_t pt1 = (i >= 9u) ? 77u : 96u;
+        init_mock_src_slot(k_test_src_pairs[i].mtx_pa, k_test_src_pairs[i].lut_pa, 512u, pt1);
+    }
+
+    zvp_color_cal_platform_ops_t ops = {
+        .phys_read         = mock_src_phys_read_with_sel,
+        .phys_write        = mock_src_phys_write,
+        .read_file         = mock_cal_read_file,
+        .atomic_write_file = mock_cal_write_file,
+        .remove_file       = mock_cal_remove_file,
+        .get_bright_level  = mock_get_bright_level_gated,
+        .set_bright_level  = mock_set_bright_level,
+    };
+
+    zvp_color_cal_ctx_t ctx;
+    zvp_color_cal_init(&ctx, &ops);
+    assert(zvp_color_cal_boot_activate(&ctx) == 0);
+
+    /* 1. 手动 +2 -> 切入晴朗模式：mode/manual 解耦互不覆盖，且点击后即时原子落盘 */
+    assert(zvp_color_cal_select_bright(&ctx, ZVP_CAL_BRIGHT_P2, true, true, 1000u) == 0);
+    assert(ctx.bright_mode == ZVP_CAL_BRIGHT_MODE_MANUAL);
+    assert(ctx.manual_bright == ZVP_CAL_BRIGHT_P2);
+    assert(ctx.active_bright == ZVP_CAL_BRIGHT_P2);
+    assert(!ctx.cfg_dirty && g_mock_cal_cfg_exists);
+
+    assert(zvp_color_cal_select_bright(&ctx, ZVP_CAL_BRIGHT_SUNNY, true, true, 1100u) == 0);
+    assert(ctx.bright_mode == ZVP_CAL_BRIGHT_MODE_SUNNY);
+    assert(ctx.manual_bright == ZVP_CAL_BRIGHT_P2);
+    assert(ctx.active_bright == ZVP_CAL_BRIGHT_SUNNY);
+    assert(g_mock_hw_bright == ZVP_CAL_BRIGHT_SUNNY);
+    assert(!ctx.cfg_dirty);
+    const zvp_cal_cfg_disk_t *saved = (const zvp_cal_cfg_disk_t *)g_mock_cal_cfg_file;
+    assert((saved->bright_flags & ZVP_CAL_CFG_BRF_VALID) != 0u);
+    assert((saved->bright_flags & ZVP_CAL_CFG_BRF_SUNNY) != 0u);
+    assert((saved->bright_flags & ZVP_CAL_CFG_BRF_MANUAL_MASK) == ZVP_CAL_BRIGHT_P2);
+
+    /* 2. 重启时硬件(NVRAM)保持晴朗：boot_activate 后稳态保持晴朗、不会回落 +2，且不覆写硬件 */
+    uint32_t set_calls_before_boot = g_mock_hw_bright_set_calls;
+    zvp_color_cal_ctx_t ctx_boot;
+    zvp_color_cal_init(&ctx_boot, &ops);
+    assert(zvp_color_cal_boot_activate(&ctx_boot) == 0);
+    assert(g_mock_hw_bright_set_calls == set_calls_before_boot);
+    assert(ctx_boot.has_hw_bright);
+    assert(ctx_boot.bright_mode == ZVP_CAL_BRIGHT_MODE_SUNNY);
+    assert(ctx_boot.manual_bright == ZVP_CAL_BRIGHT_P2);
+    assert(ctx_boot.active_bright == ZVP_CAL_BRIGHT_SUNNY);
+
+    /* 3. 开机早期硬件接口尚未就绪：先保留 cal.cfg 中的晴朗，待硬件就绪由 tick 重试读取 */
+    g_mock_hw_bright_ready = false;
+    zvp_color_cal_ctx_t ctx_early;
+    zvp_color_cal_init(&ctx_early, &ops);
+    assert(zvp_color_cal_boot_activate(&ctx_early) == 0);
+    assert(!ctx_early.has_hw_bright);
+    assert(ctx_early.bright_mode == ZVP_CAL_BRIGHT_MODE_SUNNY);
+    assert(ctx_early.active_bright == ZVP_CAL_BRIGHT_SUNNY);
+    g_mock_hw_bright_ready = true;
+    zvp_color_cal_tick(&ctx_early, 500u);
+    assert(ctx_early.has_hw_bright);
+    assert(ctx_early.active_bright == ZVP_CAL_BRIGHT_SUNNY);
+    assert(g_mock_hw_bright_set_calls == set_calls_before_boot);
+
+    /* 4. 晴朗 -> 手动(-1)往返切换，关机重启后应稳定停留在 -1 绝不弹回晴朗或旧 +2 */
+    assert(zvp_color_cal_select_bright(&ctx_early, ZVP_CAL_BRIGHT_M1, true, true, 1200u) == 0);
+    assert(ctx_early.bright_mode == ZVP_CAL_BRIGHT_MODE_MANUAL);
+    assert(ctx_early.manual_bright == ZVP_CAL_BRIGHT_M1);
+    assert(ctx_early.active_bright == ZVP_CAL_BRIGHT_M1);
+    assert(g_mock_hw_bright == ZVP_CAL_BRIGHT_M1);
+
+    zvp_color_cal_ctx_t ctx_manual_re;
+    zvp_color_cal_init(&ctx_manual_re, &ops);
+    assert(zvp_color_cal_boot_activate(&ctx_manual_re) == 0);
+    assert(ctx_manual_re.bright_mode == ZVP_CAL_BRIGHT_MODE_MANUAL);
+    assert(ctx_manual_re.manual_bright == ZVP_CAL_BRIGHT_M1);
+    assert(ctx_manual_re.active_bright == ZVP_CAL_BRIGHT_M1);
+
+    /* 5. 原生菜单把亮度从晴朗改回 -1 后立即关机(未更新 cal.cfg)：开机以硬件真源为准且绝不回弹 */
+    assert(zvp_color_cal_select_bright(&ctx_manual_re, ZVP_CAL_BRIGHT_SUNNY, true, true, 1300u) == 0);
+    assert(ctx_manual_re.active_bright == ZVP_CAL_BRIGHT_SUNNY);
+    g_mock_hw_bright = ZVP_CAL_BRIGHT_M1; /* 模拟关机前在原生菜单切到 -1 */
+    g_mock_src_sel_idx = 6u;
+    uint32_t calls_before_native = g_mock_hw_bright_set_calls;
+    zvp_color_cal_ctx_t ctx_native_override;
+    zvp_color_cal_init(&ctx_native_override, &ops);
+    assert(zvp_color_cal_boot_activate(&ctx_native_override) == 0);
+    assert(g_mock_hw_bright_set_calls == calls_before_native); /* 绝不能用旧 cal.cfg 顶回硬件 */
+    assert(g_mock_hw_bright == ZVP_CAL_BRIGHT_M1);
+    assert(ctx_native_override.bright_mode == ZVP_CAL_BRIGHT_MODE_MANUAL);
+    assert(ctx_native_override.manual_bright == ZVP_CAL_BRIGHT_M1);
+    assert(ctx_native_override.active_bright == ZVP_CAL_BRIGHT_M1);
+
+    /* 6. 旧版 cal.cfg (bright_flags == 0, active_bright == SUNNY) 兼容读取 */
+    zvp_cal_cfg_disk_t legacy_sunny;
+    memset(&legacy_sunny, 0, sizeof(legacy_sunny));
+    legacy_sunny.magic = ZVP_CAL_CFG_MAGIC;
+    legacy_sunny.version = ZVP_CAL_CFG_VERSION;
+    legacy_sunny.enabled = 1u;
+    legacy_sunny.active_bright = ZVP_CAL_BRIGHT_SUNNY;
+    legacy_sunny.bright_flags = 0u;
+    legacy_sunny.crc32 = zvp_cal_crc32(&legacy_sunny, offsetof(zvp_cal_cfg_disk_t, crc32));
+    memcpy(g_mock_cal_cfg_file, &legacy_sunny, sizeof(legacy_sunny));
+    g_mock_cal_cfg_len = sizeof(legacy_sunny);
+    g_mock_cal_cfg_exists = true;
+    g_mock_hw_bright = ZVP_CAL_BRIGHT_SUNNY;
+    g_mock_src_sel_idx = 9u;
+    zvp_color_cal_ctx_t ctx_legacy;
+    zvp_color_cal_init(&ctx_legacy, &ops);
+    assert(zvp_color_cal_boot_activate(&ctx_legacy) == 0);
+    assert(ctx_legacy.bright_mode == ZVP_CAL_BRIGHT_MODE_SUNNY);
+    assert(ctx_legacy.manual_bright == ZVP_CAL_BRIGHT_0);
+    assert(ctx_legacy.active_bright == ZVP_CAL_BRIGHT_SUNNY);
+
+    /* 7. 验证异步 ModelDisplay 落定前不提前 sync_hw_backup、不被旧回读反覆盖，落定后立即刷盘 */
+    g_mock_sync_hw_backup_calls = 0u;
+    g_mock_hw_bright = ZVP_CAL_BRIGHT_0;
+    zvp_color_cal_platform_ops_t ops_async = ops;
+    ops_async.set_bright_level = NULL;
+    ops_async.sync_hw_backup = mock_sync_hw_backup;
+    /* 用原 set_bright_level 后人工回退 g_mock_hw_bright 模拟异步投递尚未落定 */
+    ops_async.set_bright_level = mock_set_bright_level;
+
+    zvp_color_cal_ctx_t ctx_async;
+    zvp_color_cal_init(&ctx_async, &ops_async);
+    assert(zvp_color_cal_boot_activate(&ctx_async) == 0);
+    assert(zvp_color_cal_select_bright(&ctx_async, ZVP_CAL_BRIGHT_P2, true, true, 2000u) == 0);
+    g_mock_hw_bright = ZVP_CAL_BRIGHT_P1; /* 模拟 ModelDisplay 异步写 0x01070055=4 尚未完成，此时仍返回旧值 3 */
+    assert(ctx_async.hw_bright_sync_pending);
+    assert(zvp_color_cal_needs_fast_tick(&ctx_async));
+    assert(!zvp_color_cal_sync_external_bright(&ctx_async, 2010u)); /* 未落定期间绝不被旧硬件值反覆盖 */
+    assert(ctx_async.active_bright == ZVP_CAL_BRIGHT_P2);
+    zvp_color_cal_tick(&ctx_async, 2030u); /* hw=3 != target=4，不提前刷 Flash */
+    assert(g_mock_sync_hw_backup_calls == 0u);
+    assert(ctx_async.hw_bright_sync_pending);
+    g_mock_hw_bright = ZVP_CAL_BRIGHT_P2; /* ModelDisplay 异步写入完成，info=10 读回为 4 */
+    zvp_color_cal_tick(&ctx_async, 2060u);
+    assert(g_mock_sync_hw_backup_calls == 1u);
+    assert(!ctx_async.hw_bright_sync_pending);
+    assert(!zvp_color_cal_needs_fast_tick(&ctx_async));
+}
+
+static void test_color_cal_boot_reapply(void)
+{
+    memset(g_mock_src_dram, 0xAA, sizeof(g_mock_src_dram));
+    g_mock_cal_cfg_exists = false;
+    g_mock_cal_cfg_len = 0u;
+    g_mock_hw_bright = ZVP_CAL_BRIGHT_0;
+    g_mock_hw_bright_ready = true;
+    g_mock_src_sel_idx = 6u;
+    g_mock_src_dirty_flag = 0u;
+
+    init_mock_src_slot(ZVP_CAL_VPH_PA_SLOT0_MTX, ZVP_CAL_VPH_PA_SLOT0_LUT, 512u, 96u);
+    for (uint32_t i = 0u; i < ZVP_CAL_VPH_SRC_COUNT; i++) {
+        init_mock_src_slot(k_test_src_pairs[i].mtx_pa, k_test_src_pairs[i].lut_pa, 512u, 96u);
+    }
+
+    zvp_color_cal_platform_ops_t ops = {
+        .phys_read         = mock_src_phys_read_with_sel,
+        .phys_write        = mock_src_phys_write,
+        .read_file         = mock_cal_read_file,
+        .atomic_write_file = mock_cal_write_file,
+        .remove_file       = mock_cal_remove_file,
+        .get_bright_level  = mock_get_bright_level_gated,
+        .set_bright_level  = mock_set_bright_level,
+    };
+
+    /* 先生成一份 en=1, TEMP=+12, GAMMA=+6 的持久化 cal.cfg */
+    zvp_color_cal_ctx_t setup;
+    zvp_color_cal_init(&setup, &ops);
+    assert(zvp_color_cal_boot_activate(&setup) == 0);
+    assert(zvp_color_cal_step_param(&setup, ZVP_CAL_PARAM_TEMP, 12, 500u) == 0);
+    assert(zvp_color_cal_step_param(&setup, ZVP_CAL_PARAM_GAMMA, 6, 510u) == 0);
+    assert(zvp_color_cal_flush_cfg(&setup) == 0);
+    uint16_t expect_mtx[9];
+    memcpy(expect_mtx, g_mock_src_dram + (ZVP_CAL_VPH_PA_SLOT0_MTX + 0x2au - MOCK_VPH_SRC_BASE_PA), sizeof(expect_mtx));
+    assert(expect_mtx[0] != 512u);
+
+    /* 1. 模拟冷启动重启：恢复 DRAM 为出厂单位阵后执行 boot_activate */
+    init_mock_src_slot(ZVP_CAL_VPH_PA_SLOT0_MTX, ZVP_CAL_VPH_PA_SLOT0_LUT, 512u, 96u);
+    for (uint32_t i = 0u; i < ZVP_CAL_VPH_SRC_COUNT; i++) {
+        init_mock_src_slot(k_test_src_pairs[i].mtx_pa, k_test_src_pairs[i].lut_pa, 512u, 96u);
+    }
+    zvp_color_cal_ctx_t ctx;
+    zvp_color_cal_init(&ctx, &ops);
+    assert(zvp_color_cal_boot_activate(&ctx) == 0);
+    assert(ctx.enabled && ctx.boot_reapply_stage == 1u && ctx.boot_reapply_due_ms == 0u);
+    assert(!zvp_color_cal_needs_fast_tick(&ctx)); /* 不拉高 fast tick */
+
+    /* 锚定首跳 t=100 -> settle=180, stage1=1300 */
+    zvp_color_cal_tick(&ctx, 100u);
+    assert(ctx.boot_reapply_stage == 1u && ctx.boot_reapply_due_ms == 1300u);
+    g_mock_src_dirty_flag = 0u;
+    zvp_color_cal_tick(&ctx, 180u); /* 消耗既有 80ms settle 补刷 */
+    assert(!ctx.settle_pending && g_mock_src_dirty_flag == 1u);
+    g_mock_src_dirty_flag = 0u;
+    zvp_color_cal_tick(&ctx, 1299u);
+    assert(g_mock_src_dirty_flag == 0u && ctx.boot_reapply_stage == 1u);
+
+    /* Stage 1 (+1.2s): 模拟 Slot0 DRAM 未被改写但早期 DIRTY_FLAG 被硬件吞掉 */
+    zvp_color_cal_tick(&ctx, 1300u);
+    assert(g_mock_src_dirty_flag == 1u);
+    assert(ctx.reapply_count == 0u); /* Slot0 DRAM 一致时不误递增 reapply_count */
+    assert(ctx.boot_reapply_stage == 2u && ctx.boot_reapply_due_ms == 3100u);
+
+    /* Stage 2 (+3.0s): 模拟原厂 VPH 初始化把 Slot0 与 src#0 覆盖回 512 单位阵 */
+    init_mock_src_slot(ZVP_CAL_VPH_PA_SLOT0_MTX, ZVP_CAL_VPH_PA_SLOT0_LUT, 512u, 96u);
+    init_mock_src_slot(k_test_src_pairs[0].mtx_pa, k_test_src_pairs[0].lut_pa, 512u, 96u);
+    g_mock_src_dirty_flag = 0u;
+    zvp_color_cal_tick(&ctx, 3100u);
+    uint16_t cur_slot0[9], cur_src0[9];
+    memcpy(cur_slot0, g_mock_src_dram + (ZVP_CAL_VPH_PA_SLOT0_MTX + 0x2au - MOCK_VPH_SRC_BASE_PA), sizeof(cur_slot0));
+    memcpy(cur_src0, g_mock_src_dram + (k_test_src_pairs[0].mtx_pa + 0x2au - MOCK_VPH_SRC_BASE_PA), sizeof(cur_src0));
+    assert(memcmp(cur_slot0, expect_mtx, sizeof(expect_mtx)) == 0);
+    assert(memcmp(cur_src0, expect_mtx, sizeof(expect_mtx)) == 0);
+    assert(g_mock_src_dirty_flag == 1u);
+    assert(ctx.reapply_count == 1u);
+    assert(ctx.boot_reapply_stage == 3u && ctx.boot_reapply_due_ms == 6100u);
+
+    /* Stage 3 (+6.0s): 最后一次强触发并彻底收工归零 */
+    g_mock_src_dirty_flag = 0u;
+    zvp_color_cal_tick(&ctx, 6100u);
+    assert(g_mock_src_dirty_flag == 1u);
+    assert(ctx.boot_reapply_stage == 0u && ctx.boot_reapply_due_ms == 0u);
+    assert(ctx.reapply_count == 1u);
+
+    /* 6s 结束后彻底恢复 0 轮询与 0 触发 */
+    uint32_t reads_done = g_mock_src_read_calls;
+    g_mock_src_dirty_flag = 0u;
+    for (uint32_t i = 0u; i < 30u; i++) {
+        zvp_color_cal_tick(&ctx, 6200u + i * 200u);
+    }
+    assert(g_mock_src_read_calls == reads_done);
+    assert(g_mock_src_dirty_flag == 0u);
+
+    /* 2. 用户在冷启动窗口内手动关闭校色：立即取消剩余阶段，后续不再重开或刷写 */
+    init_mock_src_slot(ZVP_CAL_VPH_PA_SLOT0_MTX, ZVP_CAL_VPH_PA_SLOT0_LUT, 512u, 96u);
+    zvp_color_cal_ctx_t ctx_cancel;
+    zvp_color_cal_init(&ctx_cancel, &ops);
+    assert(zvp_color_cal_boot_activate(&ctx_cancel) == 0);
+    assert(ctx_cancel.boot_reapply_stage == 1u);
+    zvp_color_cal_tick(&ctx_cancel, 100u);
+    assert(zvp_color_cal_set_enabled(&ctx_cancel, false, false, 200u) == 0);
+    assert(!ctx_cancel.enabled && ctx_cancel.boot_reapply_stage == 0u);
+    zvp_color_cal_tick(&ctx_cancel, 300u); /* 消耗关闭操作自身的 80ms settle */
+    assert(!ctx_cancel.settle_pending);
+    g_mock_src_dirty_flag = 0u;
+    zvp_color_cal_tick(&ctx_cancel, 2000u);
+    zvp_color_cal_tick(&ctx_cancel, 6000u);
+    assert(!ctx_cancel.enabled && g_mock_src_dirty_flag == 0u);
+
+    /* 3. 用户微调参数同样立即取消剩余冷启动补刷 */
+    zvp_color_cal_ctx_t ctx_step;
+    zvp_color_cal_init(&ctx_step, &ops);
+    assert(zvp_color_cal_boot_activate(&ctx_step) == 0);
+    assert(ctx_step.boot_reapply_stage == 1u);
+    assert(zvp_color_cal_step_param(&ctx_step, ZVP_CAL_PARAM_SAT, -5, 300u) == 0);
+    assert(ctx_step.boot_reapply_stage == 0u);
+}
+#endif /* ZVP_FEAT_COLOR_CAL */
+
+#if ZVP_FEAT_SOUND
 static void put_u16_le_test(uint8_t *p, uint16_t v)
 {
     p[0] = (uint8_t)(v & 0xFFu);
@@ -2855,7 +2865,9 @@ static void test_shutter_burst_exposure_logic(void)
     assert(tr.exp_trig_count == 3u);
     assert(tr.exp_dup_count == 3u);
 }
+#endif /* ZVP_FEAT_SOUND */
 
+#if ZVP_FEAT_PALETTE
 static void test_palette_and_multi_float_touch(void)
 {
     /* 1. 调色盘状态、双模式独立坐标、钳位、节流及单模重置 */
@@ -2990,6 +3002,7 @@ static void test_palette_and_multi_float_touch(void)
     assert((zvp_input_process_touch(&in, 280, 250, true) & ZVP_ACT_CONSUME_SYS) != 0u);
     assert((zvp_input_process_touch(&in, 280, 250, false) & ZVP_ACT_CONSUME_SYS) != 0u);
 }
+#endif /* ZVP_FEAT_PALETTE */
 
 static void test_fn_long_press_palette_and_short_replay(void)
 {
@@ -2997,6 +3010,7 @@ static void test_fn_long_press_palette_and_short_replay(void)
     zvp_input_init(&in, ZVP_KEY_C1_DEFAULT);
     assert(!in.menu_visible);
 
+#if ZVP_FEAT_PALETTE
     /* 1. 短按 FN (<500ms)：按下暂扣 + 消费，未满阈值 tick 无动作，松手触发 REPLAY_FN 回放原厂 */
     uint32_t act = zvp_input_process_key(&in, ZVP_KEY_FN, true, 1000u);
     assert(act == (ZVP_ACT_DEFER_FN | ZVP_ACT_CONSUME_SYS));
@@ -3020,6 +3034,25 @@ static void test_fn_long_press_palette_and_short_replay(void)
     assert(zvp_input_process_key(&in, ZVP_KEY_FN, true, 3000u) == (ZVP_ACT_DEFER_FN | ZVP_ACT_CONSUME_SYS));
     assert(zvp_input_process_key(&in, ZVP_KEY_FN, false, 3550u) == (ZVP_ACT_TOGGLE_PALETTE | ZVP_ACT_CONSUME_SYS));
     assert(!in.fn_is_down);
+
+    /* 4. 关闭 Fn 长按调色盘后：FN 按键直接零延迟透传原厂，tick 亦不再触发调色盘 */
+    zvp_input_set_fn_long_enabled(&in, false);
+    assert(zvp_input_process_key(&in, ZVP_KEY_FN, true, 4000u) == ZVP_ACT_NONE);
+    assert(zvp_input_tick(&in, 4600u) == ZVP_ACT_NONE);
+    assert(zvp_input_process_key(&in, ZVP_KEY_FN, false, 4700u) == ZVP_ACT_NONE);
+    zvp_input_set_fn_long_enabled(&in, true);
+#else
+    /* 精简版 / 关闭调色盘时：Fn 物理键默认禁用且编译期 100% 透传原厂，绝不拦截或延迟 */
+    assert(!in.fn_long_enabled);
+    assert(zvp_input_process_key(&in, ZVP_KEY_FN, true, 1000u) == ZVP_ACT_NONE);
+    assert(zvp_input_tick(&in, 1600u) == ZVP_ACT_NONE);
+    assert(zvp_input_process_key(&in, ZVP_KEY_FN, false, 1700u) == ZVP_ACT_NONE);
+    /* 即使外部强行开启标志位，编译期未启用调色盘时依然保持 100% 原厂透传 */
+    zvp_input_set_fn_long_enabled(&in, true);
+    assert(zvp_input_process_key(&in, ZVP_KEY_FN, true, 2000u) == ZVP_ACT_NONE);
+    assert(zvp_input_tick(&in, 2600u) == ZVP_ACT_NONE);
+    assert(zvp_input_process_key(&in, ZVP_KEY_FN, false, 2700u) == ZVP_ACT_NONE);
+#endif
 }
 
 static void test_full_reset_completeness(void)
@@ -3039,20 +3072,32 @@ static void test_full_reset_completeness(void)
     assert(g_mock_bk_nvram_go == 0x12u && g_mock_bk_nvram_sta == 0x34u);
     assert(g_mock_bk_band_menu == 0x01u && g_mock_bk_ap_pair[1] == 11u);
 
-    /* 1b. zvp_recovery_restore_zoom_backup_vals 还原 AEL/C4 槽位并在写失败时明确报错 */
-    const uint8_t orig_zoom[4] = { 0x1Bu, 0x19u, 0x22u, 0xFFu };
-    g_mock_bk_zoom_vals[0] = 0x55u;
-    g_mock_bk_zoom_vals[1] = 0x66u;
-    g_mock_bk_zoom_vals[2] = 0x77u;
-    g_mock_bk_zoom_vals[3] = 0x88u;
-    assert(zvp_recovery_restore_zoom_backup_vals(&pops, false, orig_zoom) == 0);
-    assert(g_mock_bk_zoom_vals[0] == 0x55u); /* 未捕获时不得盲写 */
-    assert(zvp_recovery_restore_zoom_backup_vals(&pops, true, orig_zoom) == 0);
+    /* 1b. zvp_recovery_restore_zoom_backup_vals 仅按 written_mask 还原受改写虚拟槽（C4/B），零写入 MOVIE 键 */
+    const uint8_t orig_zoom[4] = { 0x1Bu, 0x19u, 0x22u, 0x77u };
+    for (int i = 0; i < 4; ++i) {
+        g_mock_bk_zoom_vals[i] = (uint8_t)(0x55u + (uint8_t)i);
+    }
+    g_mock_backup_write_count = 0;
+    g_mock_bk_movie_key_write_count = 0;
+    assert(zvp_recovery_restore_zoom_backup_vals(&pops, 0u, orig_zoom) == 0);
+    assert(g_mock_backup_write_count == 0);
+    assert(g_mock_bk_zoom_vals[0] == 0x55u && g_mock_bk_zoom_vals[3] == 0x58u);
+    /* 仅 bit 0 (C4) 置位时，VSLOT_B 必须零触碰 */
+    assert(zvp_recovery_restore_zoom_backup_vals(&pops, 0x1u, orig_zoom) == 0);
+    assert(g_mock_backup_write_count == 2);
+    assert(g_mock_bk_zoom_vals[0] == orig_zoom[0] && g_mock_bk_zoom_vals[1] == orig_zoom[1]);
+    assert(g_mock_bk_zoom_vals[2] == 0x57u && g_mock_bk_zoom_vals[3] == 0x58u);
+    /* 双槽均置位时同时还原 2 槽，且写失败正确返回 < 0 */
+    assert(zvp_recovery_restore_zoom_backup_vals(&pops, 0x3u, orig_zoom) == 0);
     assert(memcmp(g_mock_bk_zoom_vals, orig_zoom, 4) == 0);
+    assert(g_mock_bk_movie_key_write_count == 0);
     g_mock_bk_fail_id = ZVP_BKID_KEY_C4_STILL;
-    assert(zvp_recovery_restore_zoom_backup_vals(&pops, true, orig_zoom) < 0);
+    assert(zvp_recovery_restore_zoom_backup_vals(&pops, 0x3u, orig_zoom) < 0);
+    g_mock_bk_fail_id = ZVP_BKID_KEY_VSLOT_B_MOVIE;
+    assert(zvp_recovery_restore_zoom_backup_vals(&pops, 0x3u, orig_zoom) < 0);
     g_mock_bk_fail_id = 0u;
 
+#if ZVP_FEAT_LUT
     /* 2. zvp_lut_full_reset 彻底回退微调、pal_override、LIRO Hook/VTable/EC_Dir、SD导入包与闪存配置/包 */
     reset_mock_lut_hw_and_disk();
     g_mock_lut_sd_disk_len = build_test_sd_bundle(g_mock_lut_sd_disk);
@@ -3073,6 +3118,7 @@ static void test_full_reset_completeness(void)
     assert(g_mock_lut_yap_grain == 4u && g_mock_lut_dcv_mode == 2u);
     assert(zvp_lut_commit_fine_tune(&ctx) == 0);
 
+#if ZVP_FEAT_PALETTE
     zvp_palette_ctx_t pal;
     zvp_palette_init(&pal);
     zvp_palette_set_coords(&pal, ZVP_PALETTE_MODE_STYLE, 50, -30);
@@ -3081,6 +3127,7 @@ static void test_full_reset_completeness(void)
     zvp_palette_compose_packet(&pal, &bpkt, &cpkt);
     assert(zvp_lut_apply_palette_override(&ctx, &cpkt, false) == 0);
     assert(ctx.pal_override_active);
+#endif
     assert(g_mock_lut_cfg_disk_len > 0u && g_mock_lut_bundle_disk_len > 0u);
 
     assert(zvp_lut_full_reset(&ctx) == 0);
@@ -3088,7 +3135,7 @@ static void test_full_reset_completeness(void)
     assert(!ctx.hook_installed);
     assert(!ctx.pal_override_active);
     assert(ctx.bundle_from_embedded && ctx.active_embed_kind == 1u);
-    assert(ctx.num_slots == 57u);
+    assert(ctx.num_slots == 68u);
     assert(g_mock_color_shm.magic == 0u);
     for (uint32_t i = 0u; i < ZVP_COLOR_CAP_ACTIVE_SLOTS; i++) {
         uint32_t off_idx = (g_zvp_stock_cap_slot_vas[i] - ZVP_COLOR_VTABLE_A_VA) / 4u;
@@ -3102,9 +3149,18 @@ static void test_full_reset_completeness(void)
     assert(g_mock_lut_cfg_disk_len == 0u);
     assert(g_mock_lut_bundle_disk_len == 0u);
     assert(ctx.adjust[1].contrast == ctx.default_adjust[1].contrast);
-    assert(ctx.sharpness[1] == ZVP_LUT_SHARPNESS_NATIVE);
+    assert(ctx.sharpness[0] == ZVP_LUT_SHARPNESS_NATIVE);
+    assert(ctx.sharpness[1] == 0);
     assert(ctx.grain[1] == 0u && ctx.soft[1] == 0u);
     assert(g_mock_lut_yap_grain == 0u && g_mock_lut_dcv_mode == 0u);
+#endif /* ZVP_FEAT_LUT */
+}
+
+#if ZVP_FEAT_LUT
+static int8_t test_sext7(uint32_t b)
+{
+    uint32_t v = b & 0x7Fu;
+    return (v & 0x40u) ? (int8_t)(v | 0xFFFFFF80u) : (int8_t)v;
 }
 
 static void test_lut_param_bounds_and_set_value(void)
@@ -3153,9 +3209,14 @@ static void test_lut_param_bounds_and_set_value(void)
         zvp_lut_apply_adjust_to_packet(&base_pkt, a20, &ext_pkt);
         assert(ext_pkt.photo_matrix[0] == 1424); /* 1024 + 200*2 */
         assert(ext_pkt.live_matrix[0]  == 1224); /* 1024 + 100*2 */
-        assert((int8_t)((ext_pkt.grid1620[0] >> 16) & 0x7Fu) == 20);
-        assert((int8_t)((ext_pkt.grid1620[0] >> 8)  & 0x7Fu) == 40);
-        assert((int8_t)(ext_pkt.grid1620[0] & 0x7Fu) == 63); /* 50*2=100 钳位至 +63 防溢出 */
+        int8_t s20_dy  = test_sext7(ext_pkt.grid1620[0] >> 16);
+        int8_t s20_dcb = test_sext7(ext_pkt.grid1620[0] >> 8);
+        int8_t s20_dcr = test_sext7(ext_pkt.grid1620[0]);
+        assert(s20_dy > 10 && s20_dy <= 20);
+        assert(s20_dcb > 20 && s20_dcr > 50 && s20_dcr <= 63);
+        double s20_ratio = (double)s20_dcr / (double)s20_dcb;
+        double s20_diff = (s20_ratio > 2.5) ? (s20_ratio - 2.5) : (2.5 - s20_ratio);
+        assert(s20_diff < 0.08); /* 63*tanh 矢量软膝保色相角 (2.50) */
     }
 
     /* 2. 对比/饱和度等为双向 -9..+9 (zero=0) */
@@ -3172,14 +3233,20 @@ static void test_lut_param_bounds_and_set_value(void)
     assert(zvp_lut_set_param_value(&ctx, ZVP_LUT_PARAM_FADE, 5) == 0);
     assert(ctx.adjust[1].fade == 5u);
 
-    /* 4. 锐度最底档 (-6) 映射为原生，-5..+5 正常映射 */
+    /* 4. 锐度收口为 -5..+5 (默认 0, 越界直接钳位至 [-5, +5]) */
+    assert(zvp_lut_reset_current_adjust(&ctx, false) == 0);
     assert(zvp_lut_get_param_bounds(&ctx, ZVP_LUT_PARAM_SHARPNESS, &cur, &lo, &hi, &zero, &bipolar) == 0);
-    assert(lo == (ZVP_LUT_SHARPNESS_MIN - 1) && hi == ZVP_LUT_SHARPNESS_MAX && zero == 0 && bipolar);
-    assert(cur == lo);
+    assert(lo == ZVP_LUT_SHARPNESS_MIN && hi == ZVP_LUT_SHARPNESS_MAX && zero == 0 && bipolar);
+    assert(cur == 0);
+    assert(!zvp_lut_slot_is_modified(&ctx, 1u));
     assert(zvp_lut_set_param_value(&ctx, ZVP_LUT_PARAM_SHARPNESS, 3) == 0);
     assert(ctx.sharpness[1] == 3);
+    assert(zvp_lut_slot_is_modified(&ctx, 1u));
     assert(zvp_lut_set_param_value(&ctx, ZVP_LUT_PARAM_SHARPNESS, -99) == 0);
-    assert(ctx.sharpness[1] == ZVP_LUT_SHARPNESS_NATIVE);
+    assert(ctx.sharpness[1] == ZVP_LUT_SHARPNESS_MIN);
+    assert(zvp_lut_reset_current_adjust(&ctx, false) == 0);
+    assert(ctx.sharpness[1] == 0);
+    assert(!zvp_lut_slot_is_modified(&ctx, 1u));
 
     /* 5. 颗粒 0..5 与 黑柔 0..2 */
     assert(zvp_lut_get_param_bounds(&ctx, ZVP_LUT_PARAM_GRAIN, &cur, &lo, &hi, &zero, &bipolar) == 0);
@@ -3311,7 +3378,8 @@ static void test_lut_dyn_chroma_compensation(void)
     /* 4. 黑白/单色门控验证（ID + 灰阶矩阵）与真实 SHM 槽位写入验证 */
     static const int16_t gray_mat[9] = { 306, 601, 117, 306, 601, 117, 306, 601, 117 };
     static const int16_t color_mat[9] = { 1024, 0, 0, 0, 1024, 0, 0, 0, 1024 };
-    assert(zvp_lut_look_is_monochrome("zv1m2-bw", color_mat));
+    assert(zvp_lut_look_is_monochrome("zve10m2-bw", color_mat));
+    assert(zvp_lut_look_is_monochrome("zve10m2-se", color_mat));
     assert(zvp_lut_look_is_monochrome("ricoh-gr-mono", color_mat));
     assert(zvp_lut_look_is_monochrome("ricoh-gr-se", color_mat));
     assert(zvp_lut_look_is_monochrome("unknown-look", gray_mat));
@@ -3343,12 +3411,22 @@ static void test_lut_dyn_chroma_compensation(void)
     assert(color_sel != 0u && mono_sel != 0u);
 
     zvp_color_shm_t shm;
+    zvp_lut_slot_packet_t pkt_c;
+    assert(zvp_lut_get_base_slot_packet(&ctx, color_sel, &pkt_c));
     assert(zvp_lut_select_slot(&ctx, color_sel, false, false) == 0);
     assert(ops.phys_read(ZVP_COLOR_SHM_PA, &shm, sizeof(shm)) == 0);
     const zvp_color_bank_t *bank = &shm.banks[shm.active_bank & 1u];
     assert((bank->flags & ZVP_COLOR_FLAG_DYN_CHROMA) != 0u);
     assert(bank->dyn_sat_mul_q10 == 1024u);
-    assert(bank->dyn_d1[0] == -20 && bank->dyn_d2[0] == -34 && bank->dyn_ref_offset[0] == -59);
+    assert(bank->dyn_d1[0] == pkt_c.dyn_d1[0] &&
+           bank->dyn_d2[0] == pkt_c.dyn_d2[0] &&
+           bank->dyn_ref_offset[0] == pkt_c.dyn_ref_offset[0]);
+    assert(zvp_lut_eval_dyn_coef8(&pkt_c, true, corr_6500k, w_6500k, out_coef) == 1u);
+    for (uint32_t i = 0u; i < 8u; i++) {
+        int32_t diff = (int32_t)out_coef[i] - (int32_t)pkt_c.photo_coef[i];
+        if (diff < 0) diff = -diff;
+        assert(diff <= 1);
+    }
 
     assert(zvp_lut_select_slot(&ctx, mono_sel, false, false) == 0);
     assert(ops.phys_read(ZVP_COLOR_SHM_PA, &shm, sizeof(shm)) == 0);
@@ -3357,7 +3435,9 @@ static void test_lut_dyn_chroma_compensation(void)
     assert(memcmp(bank->live_mat3x3, bank->photo_mat3x3, sizeof(bank->live_mat3x3)) == 0);
     assert(memcmp(bank->live_coef8, bank->photo_coef8, sizeof(bank->live_coef8)) == 0);
 }
+#endif /* ZVP_FEAT_LUT */
 
+#if ZVP_FEAT_ZOOM_LEVER
 static void test_zoom_lever_remap(void)
 {
     zvp_input_state_t st;
@@ -3370,8 +3450,8 @@ static void test_zoom_lever_remap(void)
     assert(zvp_input_is_zoom_keycode(ZVP_KEY_ZOOM_T_AUX));
     assert(!zvp_input_is_zoom_keycode(ZVP_KEY_ISO));
 
-    /* 验证全部 11 个配置项的标签与目标键码表有效性 */
-    assert(ZVP_ZOOM_FUNC_COUNT == 11);
+    /* 验证全部 27 个配置项的标签与目标键码表有效性（虚拟模式拨盘与姿势引导不占原厂键槽） */
+    assert(ZVP_ZOOM_FUNC_COUNT == 27);
     for (uint32_t f = 0u; f < ZVP_ZOOM_FUNC_COUNT; f++) {
         const char *zh = zvp_zoom_func_label((zvp_zoom_func_t)f, ZVP_LABEL_ZH);
         const char *en = zvp_zoom_func_label((zvp_zoom_func_t)f, ZVP_LABEL_EN);
@@ -3379,39 +3459,167 @@ static void test_zoom_lever_remap(void)
         assert(en && en[0] != '\0');
         zvp_input_set_zoom_map(&st, (zvp_zoom_func_t)f, ZVP_ZOOM_FUNC_STOCK);
         uint32_t kc = zvp_zoom_func_target_keycode(&st, true);
-        if (f == ZVP_ZOOM_FUNC_STOCK || f == ZVP_ZOOM_FUNC_DISABLE) {
+        if (!zvp_zoom_func_selectable((zvp_zoom_func_t)f) ||
+            f == ZVP_ZOOM_FUNC_STOCK || f == ZVP_ZOOM_FUNC_DISABLE ||
+            f == ZVP_ZOOM_FUNC_SAFETY_SHUTTER || f == ZVP_ZOOM_FUNC_LUT_DRAWER ||
+            f == ZVP_ZOOM_FUNC_MODE_DIAL || f == ZVP_ZOOM_FUNC_POSE_GUIDE) {
             assert(kc == 0u);
         } else {
             assert((kc & 0xFFFF0000u) == 0x15010000u);
         }
     }
 
-    /* 验证虚拟槽冲突消解：EXP_MODE 必占 AEL(0x15010120)，另一端自动分配 C4(0x150103A0) */
+    /* 虚拟槽分配：只使用活跃 getFuncEvent 表里存活的 3 个槽（C4 / B / C），
+     * 绝不再分配失效的 AEL(0x15010120) / C2(0x15010320) / C3(0x15010350) */
     zvp_zoom_slot_plan_t plan;
-    zvp_zoom_build_slot_plan(ZVP_ZOOM_FUNC_ZEBRA, ZVP_ZOOM_FUNC_EXP_MODE, &plan);
-    assert(plan.use_ael_slot && plan.ael_still_fid == 0x1Fu && plan.ael_movie_fid == 0x1Fu);
-    assert(plan.use_c4_slot && plan.c4_still_fid == 0xA8u && plan.c4_movie_fid == 0xA8u);
-    assert(plan.w_keycode == ZVP_KEY_CUSTOM4 && plan.t_keycode == ZVP_KEY_AEL);
+    zvp_zoom_build_slot_plan(ZVP_ZOOM_FUNC_ZEBRA, ZVP_ZOOM_FUNC_WB, &plan);
+    assert(plan.vslot_used == 0x3u);
+    assert(plan.w_keycode == ZVP_KEY_CUSTOM4);
+    assert(plan.vslot_still_fid[0] == 0xA8u && plan.vslot_movie_fid[0] == 0xA8u);
+    assert(plan.t_keycode == ZVP_KEY_VSLOT_B);
+    assert(plan.vslot_still_fid[1] == 0x0Bu && plan.vslot_movie_fid[1] == 0x0Bu);
 
-    /* 验证 EXP_FOCUS + PEAKING 并存：EXP_FOCUS 优先 AEL (0x1D)，PEAKING 走 C4 (0xA9) */
     zvp_zoom_build_slot_plan(ZVP_ZOOM_FUNC_EXP_FOCUS, ZVP_ZOOM_FUNC_PEAKING, &plan);
-    assert(plan.use_ael_slot && plan.ael_still_fid == 0x1Du && plan.ael_movie_fid == 0x1Du);
-    assert(plan.use_c4_slot && plan.c4_still_fid == 0xA9u && plan.c4_movie_fid == 0xA9u);
-    assert(plan.w_keycode == ZVP_KEY_AEL && plan.t_keycode == ZVP_KEY_CUSTOM4);
+    assert(plan.vslot_used == 0x3u);
+    assert(plan.w_keycode == ZVP_KEY_CUSTOM4 && plan.vslot_still_fid[0] == 0x1Du);
+    assert(plan.t_keycode == ZVP_KEY_VSLOT_B && plan.vslot_still_fid[1] == 0xA9u);
 
-    /* 验证两端相同时共享单槽（WB=0x0B / AEL=0x13 / AFMF=0x18 / NOT_SET=0x00）、以及 V5 枚举迁移 */
+    /* 两端同一功能 → 共享一个槽，键码相同 */
     zvp_zoom_build_slot_plan(ZVP_ZOOM_FUNC_WB, ZVP_ZOOM_FUNC_WB, &plan);
-    assert(!plan.use_ael_slot && plan.use_c4_slot && plan.w_keycode == ZVP_KEY_CUSTOM4 && plan.t_keycode == ZVP_KEY_CUSTOM4);
-    assert(plan.c4_still_fid == 0x0Bu && plan.c4_movie_fid == 0x0Bu);
+    assert(plan.vslot_used == 0x1u);
+    assert(plan.w_keycode == ZVP_KEY_CUSTOM4 && plan.t_keycode == ZVP_KEY_CUSTOM4);
+    assert(plan.vslot_still_fid[0] == 0x0Bu && plan.vslot_movie_fid[0] == 0x0Bu);
+
+    /* 一端虚拟一端原厂 → 只占一个槽，原厂端键码为 0 */
+    zvp_zoom_build_slot_plan(ZVP_ZOOM_FUNC_STOCK, ZVP_ZOOM_FUNC_AEL, &plan);
+    assert(plan.vslot_used == 0x1u && plan.w_keycode == 0u && plan.t_keycode == ZVP_KEY_CUSTOM4);
+    assert(plan.vslot_still_fid[0] == 0x13u && plan.vslot_movie_fid[0] == 0x13u);
+
+    /* 两端都要不同虚拟功能：分别落到槽 0 / 槽 1，键码互不相同 */
     zvp_zoom_build_slot_plan(ZVP_ZOOM_FUNC_AEL, ZVP_ZOOM_FUNC_AF_MF, &plan);
-    assert(plan.c4_still_fid == 0x13u && plan.c4_movie_fid == 0x13u);
-    assert(plan.ael_still_fid == 0x18u && plan.ael_movie_fid == 0x18u);
+    assert(plan.vslot_used == 0x3u);
+    assert(plan.w_keycode == ZVP_KEY_CUSTOM4 && plan.t_keycode == ZVP_KEY_VSLOT_B);
+    assert(plan.vslot_still_fid[0] == 0x13u && plan.vslot_still_fid[1] == 0x18u);
+    assert(plan.vslot_movie_fid[0] == 0x13u && plan.vslot_movie_fid[1] == 0x18u);
+    assert(plan.w_keycode != plan.t_keycode);
+
+    /* 失效槽位在任何组合下都不得出现 */
+    {
+        static const uint32_t k_dead[] = { ZVP_KEY_AEL, ZVP_KEY_CUSTOM2, ZVP_KEY_CUSTOM3 };
+        for (uint32_t w = 0u; w < ZVP_ZOOM_FUNC_COUNT; ++w) {
+            for (uint32_t t = 0u; t < ZVP_ZOOM_FUNC_COUNT; ++t) {
+                zvp_zoom_build_slot_plan((zvp_zoom_func_t)w, (zvp_zoom_func_t)t, &plan);
+                for (uint32_t k = 0u; k < 3u; ++k) {
+                    assert(plan.w_keycode != k_dead[k]);
+                    assert(plan.t_keycode != k_dead[k]);
+                }
+                if (plan.w_keycode) {
+                    assert(plan.w_keycode == ZVP_KEY_CUSTOM4 ||
+                           plan.w_keycode == ZVP_KEY_VSLOT_B);
+                }
+                if (plan.t_keycode) {
+                    assert(plan.t_keycode == ZVP_KEY_CUSTOM4 ||
+                           plan.t_keycode == ZVP_KEY_VSLOT_B);
+                }
+                assert(plan.w_keycode != 0x150104C0u && plan.t_keycode != 0x150104C0u);
+                assert((plan.vslot_used & ~0x3u) == 0u);
+            }
+        }
+    }
+
+    /* 已删除枚举（虚拟C2=8 / 虚拟C3=9）归一为原厂默认，且不可再选 */
+    assert(ZVP_ZOOM_FUNC_REMOVED_C2 == 8 && ZVP_ZOOM_FUNC_REMOVED_C3 == 9);
+    assert(zvp_zoom_migrate_removed_func(ZVP_ZOOM_FUNC_REMOVED_C2) == ZVP_ZOOM_FUNC_STOCK);
+    assert(zvp_zoom_migrate_removed_func(ZVP_ZOOM_FUNC_REMOVED_C3) == ZVP_ZOOM_FUNC_STOCK);
+    assert(zvp_zoom_migrate_removed_func(ZVP_ZOOM_FUNC_EXP_FOCUS) == ZVP_ZOOM_FUNC_EXP_FOCUS);
+    assert(zvp_zoom_migrate_removed_func((zvp_zoom_func_t)99) == ZVP_ZOOM_FUNC_STOCK);
+    assert(!zvp_zoom_func_selectable(ZVP_ZOOM_FUNC_REMOVED_C2));
+    assert(!zvp_zoom_func_selectable(ZVP_ZOOM_FUNC_REMOVED_C3));
+    assert(!zvp_zoom_func_selectable((zvp_zoom_func_t)99));
+    assert(zvp_zoom_func_selectable(ZVP_ZOOM_FUNC_EXP_FOCUS));
+    assert(zvp_zoom_func_selectable(ZVP_ZOOM_FUNC_LUT_DRAWER));
+    /* 旧配置里的 8/9 经 set_zoom_map 归一后不会再落到失效槽 */
+    zvp_input_set_zoom_map(&st, ZVP_ZOOM_FUNC_REMOVED_C2, ZVP_ZOOM_FUNC_REMOVED_C3);
+    assert(st.zoom_w_func == ZVP_ZOOM_FUNC_STOCK);
+    assert(st.zoom_t_func == ZVP_ZOOM_FUNC_STOCK);
+    assert(zvp_zoom_func_target_keycode(&st, true) == 0u);
+    assert(zvp_zoom_func_target_keycode(&st, false) == 0u);
+
+    /* 槽位与备份 ID 的对应关系（仅 C4 与按需 Focus Hold 各自的 still+movie，严禁出现 MOVIE 键） */
+    assert(ZVP_BKID_KEY_C4_STILL == 0x01070C15u && ZVP_BKID_KEY_C4_MOVIE == 0x010719A7u);
+    assert(ZVP_BKID_KEY_VSLOT_B_STILL == 0x01071741u && ZVP_BKID_KEY_VSLOT_B_MOVIE == 0x0107199Au);
+    assert(ZVP_ZOOM_VSLOT_COUNT == 2);
+
     assert(ZVP_CUST_FID_NOT_SET == 0x00u);
+
+    /* 原厂自定义键高频功能 FuncID（viewUnified2.so 0x6fa68c / 0x6ff8f0 + 0xd55e0c 实证） */
+    assert(ZVP_CUST_FID_ISO == 0x08u);
+    assert(ZVP_CUST_FID_EXP_COMP == 0x01u);
+    assert(ZVP_CUST_FID_METERING == 0x09u);
+    assert(ZVP_CUST_FID_DRIVE_MODE == 0x02u);
+    assert(ZVP_CUST_FID_CREATIVE_STYLE == 0x0Du);
+    assert(ZVP_CUST_FID_PICTURE_PROFILE == 0x61u);
+    assert(ZVP_CUST_FID_FOCUS_MODE == 0x04u);
+    assert(ZVP_CUST_FID_FOCUS_AREA == 0x05u);
+    assert(ZVP_CUST_FID_FACE_DETECT == 0x07u);
+    assert(ZVP_CUST_FID_SOFT_SKIN == 0x21u);
+    assert(ZVP_CUST_FID_PORTRAIT_FRAME == 0x26u);
+    assert(ZVP_CUST_FID_LOCK_ON_AF == 0x16u);
+    assert(ZVP_CUST_FID_AEL_HOLD == 0x12u);
+    assert(ZVP_CUST_FID_AFMF_HOLD == 0x17u);
+
+    /* 新增枚举均追加在 12 之后，旧值不变 */
+    assert(ZVP_ZOOM_FUNC_ISO == 13 && ZVP_ZOOM_FUNC_EXP_COMP == 14);
+    assert(ZVP_ZOOM_FUNC_METERING == 15 && ZVP_ZOOM_FUNC_DRIVE_MODE == 16);
+    assert(ZVP_ZOOM_FUNC_CREATIVE_STYLE == 17 && ZVP_ZOOM_FUNC_PICTURE_PROFILE == 18);
+    assert(ZVP_ZOOM_FUNC_FOCUS_MODE == 19 && ZVP_ZOOM_FUNC_FOCUS_AREA == 20);
+    assert(ZVP_ZOOM_FUNC_FACE_DETECT == 21 && ZVP_ZOOM_FUNC_SOFT_SKIN == 22);
+    assert(ZVP_ZOOM_FUNC_PORTRAIT_FRAME == 23 && ZVP_ZOOM_FUNC_LOCK_ON_AF == 24);
+    assert(ZVP_ZOOM_FUNC_MODE_DIAL == 25); /* 本地枚举接续在 24 之后，勿与上游同值复用 */
+
+    /* 每个新增功能都必须可选，且单独分配时写入对应 FuncID 到存活槽 */
+    {
+        static const struct { zvp_zoom_func_t f; uint8_t fid; } k_new[] = {
+            { ZVP_ZOOM_FUNC_ISO,             0x08u },
+            { ZVP_ZOOM_FUNC_EXP_COMP,        0x01u },
+            { ZVP_ZOOM_FUNC_METERING,        0x09u },
+            { ZVP_ZOOM_FUNC_DRIVE_MODE,      0x02u },
+            { ZVP_ZOOM_FUNC_CREATIVE_STYLE,  0x0Du },
+            { ZVP_ZOOM_FUNC_PICTURE_PROFILE, 0x61u },
+            { ZVP_ZOOM_FUNC_FOCUS_MODE,      0x04u },
+            { ZVP_ZOOM_FUNC_FOCUS_AREA,      0x05u },
+            { ZVP_ZOOM_FUNC_FACE_DETECT,     0x07u },
+            { ZVP_ZOOM_FUNC_SOFT_SKIN,       0x21u },
+            { ZVP_ZOOM_FUNC_PORTRAIT_FRAME,  0x26u },
+            { ZVP_ZOOM_FUNC_LOCK_ON_AF,      0x16u },
+        };
+        for (uint32_t k = 0u; k < (uint32_t)(sizeof(k_new) / sizeof(k_new[0])); ++k) {
+            assert(zvp_zoom_func_selectable(k_new[k].f));
+            zvp_zoom_build_slot_plan(k_new[k].f, ZVP_ZOOM_FUNC_STOCK, &plan);
+            assert(plan.vslot_used == 0x1u);
+            assert(plan.w_keycode == ZVP_KEY_CUSTOM4 && plan.t_keycode == 0u);
+            assert(plan.vslot_still_fid[0] == k_new[k].fid);
+            assert(plan.vslot_movie_fid[0] == k_new[k].fid);
+        }
+        /* 两个不同新功能：各占一个存活槽，互不串扰 */
+        zvp_zoom_build_slot_plan(ZVP_ZOOM_FUNC_ISO, ZVP_ZOOM_FUNC_FOCUS_AREA, &plan);
+        assert(plan.vslot_used == 0x3u);
+        assert(plan.w_keycode == ZVP_KEY_CUSTOM4 && plan.t_keycode == ZVP_KEY_VSLOT_B);
+        assert(plan.vslot_still_fid[0] == 0x08u && plan.vslot_still_fid[1] == 0x05u);
+        /* 新功能与旧功能混用 */
+        zvp_zoom_build_slot_plan(ZVP_ZOOM_FUNC_STOCK, ZVP_ZOOM_FUNC_ISO, &plan);
+        assert(plan.vslot_used == 0x1u && plan.w_keycode == 0u && plan.t_keycode == ZVP_KEY_CUSTOM4);
+        assert(plan.vslot_movie_fid[0] == 0x08u);
+    }
     assert(zvp_zoom_migrate_v5_func(2u) == ZVP_ZOOM_FUNC_STOCK);   /* 原 V5 ISO 已删除 */
     assert(zvp_zoom_migrate_v5_func(6u) == ZVP_ZOOM_FUNC_STOCK);   /* 原 V5 EXP_COMP 已删除 */
     assert(zvp_zoom_migrate_v5_func(7u) == ZVP_ZOOM_FUNC_STOCK);   /* 原 V5 DRIVE 已删除 */
     assert(zvp_zoom_migrate_v5_func(10u) == ZVP_ZOOM_FUNC_STOCK);  /* 原 V5 DISP 已删除 */
-    assert(zvp_zoom_migrate_v5_func(11u) == ZVP_ZOOM_FUNC_EXP_MODE);
+    assert(!zvp_zoom_func_selectable(ZVP_ZOOM_FUNC_EXP_MODE));
+    assert(zvp_zoom_migrate_removed_func(ZVP_ZOOM_FUNC_EXP_MODE) == ZVP_ZOOM_FUNC_MODE_DIAL);
+    assert(zvp_zoom_migrate_v5_func(11u) == ZVP_ZOOM_FUNC_MODE_DIAL);
+    assert(zvp_zoom_migrate_v5_func(12u) == ZVP_ZOOM_FUNC_STOCK);  /* 原 V5 虚拟C2 已删除 */
+    assert(zvp_zoom_migrate_v5_func(13u) == ZVP_ZOOM_FUNC_STOCK);  /* 原 V5 虚拟C3 已删除 */
 
     /* 1. 原厂默认：主包和 +4 辅包全部透传 */
     zvp_input_set_zoom_map(&st, ZVP_ZOOM_FUNC_STOCK, ZVP_ZOOM_FUNC_STOCK);
@@ -3452,6 +3660,19 @@ static void test_zoom_lever_remap(void)
     st.menu_visible = true;
     assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_W, true, 700u) == ZVP_ACT_CONSUME_SYS);
     assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_T, false, 710u) == ZVP_ACT_CONSUME_SYS);
+
+    /* 5. 安全快门裁剪联动：关闭 ZVP_FEAT_SAFETY_SHUTTER 时 W 设为安全快门必须直接透传原厂 */
+    st.menu_visible = false;
+    st.playback_active = false;
+    zvp_input_set_zoom_map(&st, ZVP_ZOOM_FUNC_SAFETY_SHUTTER, ZVP_ZOOM_FUNC_STOCK);
+#if ZVP_FEAT_SAFETY_SHUTTER
+    assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_W, true, 800u) ==
+           (ZVP_ACT_CYCLE_SAFETY_SHUTTER | ZVP_ACT_CONSUME_SYS));
+    assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_W, false, 820u) == ZVP_ACT_CONSUME_SYS);
+#else
+    assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_W, true, 800u) == ZVP_ACT_NONE);
+    assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_W, false, 820u) == ZVP_ACT_NONE);
+#endif
 }
 
 typedef struct mock_hires_mem {
@@ -3530,6 +3751,99 @@ static int mock_hires_phys_write(uint32_t pa, const void *in_buf, size_t len)
     return -1;
 }
 
+static void test_mode_dial_lever_edges(void)
+{
+    zvp_input_state_t st;
+    zvp_input_init(&st, 0u);
+    zvp_input_set_zoom_map(&st, ZVP_ZOOM_FUNC_MODE_DIAL, ZVP_ZOOM_FUNC_MODE_DIAL);
+    zvp_input_set_mode_dial_ready(&st, true);
+    const uint32_t w_edge = ZVP_ACT_MODE_DIAL_W | ZVP_ACT_CONSUME_SYS;
+    const uint32_t t_edge = ZVP_ACT_MODE_DIAL_T | ZVP_ACT_CONSUME_SYS;
+
+    /* The auxiliary packet can arrive on either side of the primary press. */
+    assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_W_AUX, true, 10u) == ZVP_ACT_CONSUME_SYS);
+    assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_W, true, 11u) == w_edge);
+    assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_W, true, 12u) == ZVP_ACT_CONSUME_SYS);
+    assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_T, true, 14u) == t_edge);
+    assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_T_AUX, true, 15u) == ZVP_ACT_CONSUME_SYS);
+
+    /* Leaving standby while both ends are held preserves both release routes. */
+    zvp_input_set_mode_dial_ready(&st, false);
+    st.playback_active = true;
+    assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_W_AUX, false, 25u) == ZVP_ACT_CONSUME_SYS);
+    assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_W, false, 26u) == w_edge);
+    assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_W, false, 27u) == ZVP_ACT_CONSUME_SYS);
+    assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_T, false, 28u) == t_edge);
+    assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_T_AUX, false, 29u) == ZVP_ACT_CONSUME_SYS);
+
+    zvp_input_set_zoom_map(&st, ZVP_ZOOM_FUNC_WB, ZVP_ZOOM_FUNC_DISABLE);
+    assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_W_AUX, true, 30u) == ZVP_ACT_NONE);
+    assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_W_AUX, false, 31u) == ZVP_ACT_NONE);
+    assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_W, true, 32u) == ZVP_ACT_NONE);
+    assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_W_AUX, true, 33u) == ZVP_ACT_NONE);
+    assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_W, false, 34u) == ZVP_ACT_NONE);
+    assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_W_AUX, false, 35u) == ZVP_ACT_NONE);
+    assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_T, true, 36u) == ZVP_ACT_CONSUME_SYS);
+    assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_T, false, 37u) == ZVP_ACT_CONSUME_SYS);
+
+    st.playback_active = false;
+    zvp_input_set_zoom_map(&st, ZVP_ZOOM_FUNC_MODE_DIAL, ZVP_ZOOM_FUNC_MODE_DIAL);
+    zvp_input_set_mode_dial_ready(&st, true);
+    assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_W, true, 40u) == w_edge);
+    st.menu_visible = true;
+    assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_W, false, 41u) == w_edge);
+    assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_W_AUX, false, 42u) == ZVP_ACT_CONSUME_SYS);
+    assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_T, true, 43u) == ZVP_ACT_CONSUME_SYS);
+    assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_T, false, 44u) == ZVP_ACT_CONSUME_SYS);
+
+    st.menu_visible = false;
+    zvp_input_set_mode_dial_ready(&st, false);
+    zvp_input_set_zoom_map(&st, ZVP_ZOOM_FUNC_WB, ZVP_ZOOM_FUNC_DISABLE);
+    assert(zvp_zoom_func_target_keycode(&st, true) == ZVP_KEY_CUSTOM4);
+    assert(zvp_zoom_func_target_keycode(&st, false) == 0u);
+    assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_W, true, 50u) ==
+           (ZVP_ACT_ZOOM_W_REMAP | ZVP_ACT_CONSUME_SYS));
+    assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_W, false, 51u) ==
+           (ZVP_ACT_ZOOM_W_REMAP | ZVP_ACT_CONSUME_SYS));
+    assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_T, true, 52u) == ZVP_ACT_CONSUME_SYS);
+}
+
+static void test_mode_dial_arming_keeps_inflight_zoom_route(void)
+{
+    zvp_input_state_t st;
+    zvp_input_init(&st, 0u);
+    zvp_input_set_zoom_map(&st, ZVP_ZOOM_FUNC_MODE_DIAL, ZVP_ZOOM_FUNC_STOCK);
+    assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_W, true, 10u) == ZVP_ACT_NONE);
+    zvp_input_set_mode_dial_ready(&st, true);
+    assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_W, true, 11u) == ZVP_ACT_NONE);
+    assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_W_AUX, true, 12u) == ZVP_ACT_NONE);
+    assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_W, false, 13u) == ZVP_ACT_NONE);
+    assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_W_AUX, false, 14u) == ZVP_ACT_NONE);
+    assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_W, true, 15u) ==
+           (ZVP_ACT_MODE_DIAL_W | ZVP_ACT_CONSUME_SYS));
+    assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_W, false, 16u) ==
+           (ZVP_ACT_MODE_DIAL_W | ZVP_ACT_CONSUME_SYS));
+    /* T 端仍为原厂变焦，即使 dial_ready=true 也不受 W 端模式拨盘干扰 */
+    assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_T, true, 17u) == ZVP_ACT_NONE);
+    assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_T, false, 18u) == ZVP_ACT_NONE);
+
+    zvp_input_set_mode_dial_ready(&st, false);
+    zvp_input_set_zoom_map(&st, ZVP_ZOOM_FUNC_STOCK, ZVP_ZOOM_FUNC_WB);
+    const uint32_t legacy_t = ZVP_ACT_ZOOM_T_REMAP | ZVP_ACT_CONSUME_SYS;
+    assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_T, true, 20u) == legacy_t);
+    zvp_input_set_mode_dial_ready(&st, true);
+    assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_T, false, 21u) == legacy_t);
+    zvp_input_set_zoom_map(&st, ZVP_ZOOM_FUNC_STOCK, ZVP_ZOOM_FUNC_MODE_DIAL);
+    assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_T, true, 30u) ==
+           (ZVP_ACT_MODE_DIAL_T | ZVP_ACT_CONSUME_SYS));
+    assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_T, false, 31u) ==
+           (ZVP_ACT_MODE_DIAL_T | ZVP_ACT_CONSUME_SYS));
+    assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_W, true, 32u) == ZVP_ACT_NONE);
+    assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_W, false, 33u) == ZVP_ACT_NONE);
+}
+#endif /* ZVP_FEAT_ZOOM_LEVER */
+
+#if ZVP_FEAT_HIRES
 static void test_hires_49k_oversample_and_guards(void)
 {
     /* 1. 静态位点表与单页边界验证 */
@@ -3569,25 +3883,27 @@ static void test_hires_49k_oversample_and_guards(void)
     assert(ctx.last_err_site == 6);
     assert(g_mock_hires.write_calls == 0u);
 
-    /* 4. 正常热切换 100M (写入 9 位点) -> 150M (补写 3 位点) -> 回切 100M (码率位点 7/8/9 退回 stock) -> 关闭全还原 */
+    /* 4. 正常热切换 100M (写入 13 位点，含 4K 29.97p/25p/23.98p) -> 150M (补写 5 码率位点) -> 回切 100M -> 关闭全还原 */
     mock_hires_reset();
     zvp_hires_init(&ctx, &ops);
     assert(zvp_hires_set_mode(&ctx, ZVP_HIRES_MODE_49K_100M) == 0);
     assert(zvp_hires_is_enabled(&ctx));
     assert(ctx.mode == ZVP_HIRES_MODE_49K_100M);
     assert(ctx.last_err == ZVP_HIRES_ERR_NONE);
-    assert(ctx.last_written == 9u);
+    assert(ctx.last_written == 13u);
     for (uint32_t i = 0u; i < cnt; i++) {
-        const uint8_t *exp = ((i < ZVP_HIRES_CORE_SITE_COUNT || i == ZVP_HIRES_MP4_DIM_SITE) && i != 7u && i != 8u && i != 9u)
-            ? sites[i].patched : sites[i].stock;
+        bool is_4k_site = (i < ZVP_HIRES_CORE_SITE_COUNT) || (i >= 26u && i <= 31u) || (i == ZVP_HIRES_MP4_DIM_SITE);
+        bool is_rate = (i == 7u || i == 8u || i == 9u || i == 27u || i == 30u);
+        const uint8_t *exp = (is_4k_site && !is_rate) ? sites[i].patched : sites[i].stock;
         assert(memcmp(g_mock_hires.site_buf[i], exp, sites[i].len) == 0);
     }
 
     assert(zvp_hires_set_mode(&ctx, ZVP_HIRES_MODE_49K_150M) == 0);
     assert(ctx.mode == ZVP_HIRES_MODE_49K_150M);
-    assert(ctx.last_written == 3u);
+    assert(ctx.last_written == 5u);
     for (uint32_t i = 0u; i < cnt; i++) {
-        const uint8_t *exp = (i < ZVP_HIRES_CORE_SITE_COUNT || i == ZVP_HIRES_MP4_DIM_SITE) ? sites[i].patched : sites[i].stock;
+        bool is_4k_site = (i < ZVP_HIRES_CORE_SITE_COUNT) || (i >= 26u && i <= 31u) || (i == ZVP_HIRES_MP4_DIM_SITE);
+        const uint8_t *exp = is_4k_site ? sites[i].patched : sites[i].stock;
         assert(memcmp(g_mock_hires.site_buf[i], exp, sites[i].len) == 0);
     }
 
@@ -3598,86 +3914,103 @@ static void test_hires_49k_oversample_and_guards(void)
 
     assert(zvp_hires_set_mode(&ctx, ZVP_HIRES_MODE_49K_100M) == 0);
     assert(ctx.mode == ZVP_HIRES_MODE_49K_100M);
-    assert(ctx.last_written == 3u);
+    assert(ctx.last_written == 5u);
     for (uint32_t i = 0u; i < cnt; i++) {
-        const uint8_t *exp = ((i < ZVP_HIRES_CORE_SITE_COUNT || i == ZVP_HIRES_MP4_DIM_SITE) && i != 7u && i != 8u && i != 9u)
-            ? sites[i].patched : sites[i].stock;
+        bool is_4k_site = (i < ZVP_HIRES_CORE_SITE_COUNT) || (i >= 26u && i <= 31u) || (i == ZVP_HIRES_MP4_DIM_SITE);
+        bool is_rate = (i == 7u || i == 8u || i == 9u || i == 27u || i == 30u);
+        const uint8_t *exp = (is_4k_site && !is_rate) ? sites[i].patched : sites[i].stock;
         assert(memcmp(g_mock_hires.site_buf[i], exp, sites[i].len) == 0);
     }
 
-    /* 4.5 切到 4.9K 超采 4K 8-bit 150M：9 个 1080p 位点（含 MP4 容器钳位）回退原厂，仅 3 个码率位点激活 */
+    /* 4.5 切到 4.9K 超采 4K 8-bit 150M：13 个 1080p 位点（含 MP4 容器钳位）回退原厂，5 个码率位点 (29.97p/25p/23.98p) 激活 */
     assert(zvp_hires_set_mode(&ctx, ZVP_HIRES_MODE_49K_4K_150M) == 0);
     assert(zvp_hires_is_enabled(&ctx));
     assert(ctx.mode == ZVP_HIRES_MODE_49K_4K_150M);
-    assert(ctx.last_written == 12u);
+    assert(ctx.last_written == 18u);
     for (uint32_t i = 0u; i < cnt; i++) {
-        const uint8_t *exp = (i == 7u || i == 8u || i == 9u) ? sites[i].patched : sites[i].stock;
+        const uint8_t *exp = (i == 7u || i == 8u || i == 9u || i == 27u || i == 30u) ? sites[i].patched : sites[i].stock;
         assert(memcmp(g_mock_hires.site_buf[i], exp, sites[i].len) == 0);
     }
 
-    /* 4.6 切到 4.9K 超采 1080p 10-bit 200M，验证 preflight 与切换回 150M / OFF */
+    /* 4.6 切到 4.9K 超采 1080p 10-bit 200M，验证 preflight、row 0/1/4 200M 字节与切回 150M */
     static const uint8_t r200_7[4] = { 0x11u, 0x41u, 0x2Eu, 0x00u };
     static const uint8_t r200_8[4] = { 0x5Du, 0x5Fu, 0x00u, 0x00u };
     static const uint8_t r200_9[4] = { 0xE9u, 0x32u, 0x06u, 0x00u };
+    static const uint8_t r200_w20[20] = {
+        0xD1u, 0x40u, 0x2Eu, 0x00u, 0x07u, 0x00u, 0x00u, 0x00u, 0x5Du, 0x5Fu, 0x00u, 0x00u,
+        0x05u, 0x00u, 0x00u, 0x00u, 0xE9u, 0x32u, 0x06u, 0x00u
+    };
     assert(zvp_hires_set_mode(&ctx, ZVP_HIRES_MODE_49K_200M) == 0);
     assert(zvp_hires_is_enabled(&ctx));
     assert(ctx.mode == ZVP_HIRES_MODE_49K_200M);
-    assert(ctx.last_written == 12u);
+    assert(ctx.last_written == 18u);
     assert(memcmp(g_mock_hires.site_buf[7], r200_7, 4u) == 0);
     assert(memcmp(g_mock_hires.site_buf[8], r200_8, 4u) == 0);
     assert(memcmp(g_mock_hires.site_buf[9], r200_9, 4u) == 0);
+    assert(memcmp(g_mock_hires.site_buf[27], r200_w20, 20u) == 0); /* 4K 25p 200M */
+    assert(memcmp(g_mock_hires.site_buf[30], r200_w20, 20u) == 0); /* 4K 23.98p 200M */
 
-    /* 从 200M 切回 150M 必须通过 preflight 并改写位点 7/8/9 */
+    /* 从 200M 切回 150M 必须通过 preflight 并改写位点 7/8/9/27/30 */
     assert(zvp_hires_set_mode(&ctx, ZVP_HIRES_MODE_49K_150M) == 0);
-    assert(ctx.last_written == 3u);
+    assert(ctx.last_written == 5u);
     assert(memcmp(g_mock_hires.site_buf[7], sites[7].patched, 4u) == 0);
+    assert(memcmp(g_mock_hires.site_buf[27], sites[27].patched, 20u) == 0);
+    assert(memcmp(g_mock_hires.site_buf[30], sites[30].patched, 20u) == 0);
 
-    /* 4.7 切到 4.9K 超采 1080p 8-bit 4:2:2 三档码率 (100M/150M/200M)，并验证与 10-bit 4:2:2 互切 */
+    /* 4.7 切到 4.9K 超采 1080p 8-bit 4:2:2 三档码率 (100M/150M/200M)，并验证 row 0/1/4 与 10-bit 互切 */
     static const uint8_t b8_site6[6]  = { 0x7Au, 0x33u, 0x02u, 0x00u, 0x05u, 0x07u };
     static const uint8_t b8_site10[6] = { 0x00u, 0x02u, 0x01u, 0x03u, 0x05u, 0x07u };
     assert(zvp_hires_set_mode(&ctx, ZVP_HIRES_MODE_49K_8B_150M) == 0);
     assert(zvp_hires_is_enabled(&ctx));
     assert(ctx.mode == ZVP_HIRES_MODE_49K_8B_150M);
-    assert(ctx.last_written == 2u); /* 仅位点 6 与 10 从 10-bit 4:2:2 切为 8-bit 4:2:2 */
+    assert(ctx.last_written == 6u); /* 位点 6/10/26/28/29/31 从 10-bit 4:2:2 切为 8-bit 4:2:2 */
     assert(memcmp(g_mock_hires.site_buf[6], b8_site6, 6u) == 0);
     assert(memcmp(g_mock_hires.site_buf[10], b8_site10, 6u) == 0);
+    assert(memcmp(g_mock_hires.site_buf[26], b8_site6, 6u) == 0);
+    assert(memcmp(g_mock_hires.site_buf[28], b8_site10, 6u) == 0);
+    assert(memcmp(g_mock_hires.site_buf[29], b8_site6, 6u) == 0);
+    assert(memcmp(g_mock_hires.site_buf[31], b8_site10, 6u) == 0);
     assert(memcmp(g_mock_hires.site_buf[7], sites[7].patched, 4u) == 0);
 
     assert(zvp_hires_set_mode(&ctx, ZVP_HIRES_MODE_49K_8B_100M) == 0);
     assert(ctx.mode == ZVP_HIRES_MODE_49K_8B_100M);
-    assert(ctx.last_written == 3u);
+    assert(ctx.last_written == 5u);
     assert(memcmp(g_mock_hires.site_buf[6], b8_site6, 6u) == 0);
     assert(memcmp(g_mock_hires.site_buf[7], sites[7].stock, 4u) == 0);
     assert(memcmp(g_mock_hires.site_buf[8], sites[8].stock, 4u) == 0);
     assert(memcmp(g_mock_hires.site_buf[9], sites[9].stock, 4u) == 0);
     assert(memcmp(g_mock_hires.site_buf[10], b8_site10, 6u) == 0);
+    assert(memcmp(g_mock_hires.site_buf[27], sites[27].stock, 20u) == 0);
+    assert(memcmp(g_mock_hires.site_buf[30], sites[30].stock, 20u) == 0);
 
     assert(zvp_hires_set_mode(&ctx, ZVP_HIRES_MODE_49K_8B_200M) == 0);
     assert(ctx.mode == ZVP_HIRES_MODE_49K_8B_200M);
-    assert(ctx.last_written == 3u);
+    assert(ctx.last_written == 5u);
     assert(memcmp(g_mock_hires.site_buf[6], b8_site6, 6u) == 0);
     assert(memcmp(g_mock_hires.site_buf[7], r200_7, 4u) == 0);
     assert(memcmp(g_mock_hires.site_buf[8], r200_8, 4u) == 0);
     assert(memcmp(g_mock_hires.site_buf[9], r200_9, 4u) == 0);
     assert(memcmp(g_mock_hires.site_buf[10], b8_site10, 6u) == 0);
+    assert(memcmp(g_mock_hires.site_buf[27], r200_w20, 20u) == 0);
+    assert(memcmp(g_mock_hires.site_buf[30], r200_w20, 20u) == 0);
 
-    /* 8-bit 4:2:2 200M 直接切回 10-bit 4:2:2 100M (位点 6/7/8/9/10 共 5 处)，从 100M shutdown 应还原 9 处 */
+    /* 8-bit 4:2:2 200M 直接切回 10-bit 4:2:2 100M (位点 6/7/8/9/10/26..31 共 11 处)，从 100M shutdown 应还原 13 处 */
     assert(zvp_hires_set_mode(&ctx, ZVP_HIRES_MODE_49K_100M) == 0);
-    assert(ctx.last_written == 5u);
+    assert(ctx.last_written == 11u);
 
     assert(zvp_hires_shutdown(&ctx) == 0);
     assert(!zvp_hires_is_enabled(&ctx));
     assert(ctx.last_err == ZVP_HIRES_ERR_NONE);
-    assert(ctx.last_written == 9u);
+    assert(ctx.last_written == 13u);
     for (uint32_t i = 0u; i < cnt; i++) {
         assert(memcmp(g_mock_hires.site_buf[i], sites[i].stock, sites[i].len) == 0);
     }
 
-    /* 再验证从 8-bit 4:2:2 200M shutdown 应全量还原 12 处 */
+    /* 再验证从 8-bit 4:2:2 200M shutdown 应全量还原 18 处 */
     assert(zvp_hires_set_mode(&ctx, ZVP_HIRES_MODE_49K_8B_200M) == 0);
-    assert(ctx.last_written == 12u);
+    assert(ctx.last_written == 18u);
     assert(zvp_hires_shutdown(&ctx) == 0);
-    assert(ctx.last_written == 12u);
+    assert(ctx.last_written == 18u);
     for (uint32_t i = 0u; i < cnt; i++) {
         assert(memcmp(g_mock_hires.site_buf[i], sites[i].stock, sites[i].len) == 0);
     }
@@ -3706,13 +4039,16 @@ static void test_hires_49k_oversample_and_guards(void)
     assert(memcmp(g_mock_hires.site_buf[18], sites[18].stock, 20u) == 0);  /* HD 保持 50M */
     assert(memcmp(g_mock_hires.site_buf[26], sites[26].patched, 6u) == 0); /* 4K row 1 同步 10b422 */
 
-    /* 4.10 切到 HD 8-bit 4:2:2 200M 再直接切回 4.9K 10-bit 150M，校验 HD 与 SSYC .bss 还原，MP4 容器钳位位点保持激活 */
+    /* 4.10 切到 HD 8-bit 4:2:2 200M 再直接切回 4.9K 10-bit 150M，校验 HD 与 SSYC .bss 还原，4K rows 1/4 与 MP4 容器钳位位点保持激活 */
     assert(zvp_hires_set_mode(&ctx, ZVP_HIRES_MODE_HD_8B_422_200M) == 0);
     assert(memcmp(g_mock_hires.site_buf[ZVP_HIRES_MP4_DIM_SITE], sites[ZVP_HIRES_MP4_DIM_SITE].patched, sites[ZVP_HIRES_MP4_DIM_SITE].len) == 0);
     assert(zvp_hires_set_mode(&ctx, ZVP_HIRES_MODE_49K_150M) == 0);
     assert(zvp_hires_is_49k_mode(ctx.mode));
-    for (uint32_t i = 11u; i < ZVP_HIRES_MP4_DIM_SITE; i++) {
+    for (uint32_t i = 11u; i < 26u; i++) {
         assert(memcmp(g_mock_hires.site_buf[i], sites[i].stock, sites[i].len) == 0);
+    }
+    for (uint32_t i = 26u; i <= 31u; i++) {
+        assert(memcmp(g_mock_hires.site_buf[i], sites[i].patched, sites[i].len) == 0);
     }
     assert(memcmp(g_mock_hires.site_buf[ZVP_HIRES_MP4_DIM_SITE], sites[ZVP_HIRES_MP4_DIM_SITE].patched, sites[ZVP_HIRES_MP4_DIM_SITE].len) == 0);
     assert(zvp_hires_shutdown(&ctx) == 0);
@@ -3739,9 +4075,12 @@ static void test_hires_49k_oversample_and_guards(void)
     assert(zvp_hires_required_movie_spec(ZVP_HIRES_MODE_HD_10B_422_150M, ZVP_OPENGATE_MODE_BINNING_24P) == ZVP_MOVIE_SPEC_HD_24P);
     assert(zvp_hires_required_movie_spec(ZVP_HIRES_MODE_HD_8B_420_100M, ZVP_OPENGATE_MODE_BINNING_30P) == ZVP_MOVIE_SPEC_HD_30P);
     assert(zvp_hires_required_movie_spec(ZVP_HIRES_MODE_OFF, ZVP_OPENGATE_MODE_BINNING_24P) == ZVP_MOVIE_SPEC_HD_24P);
-    assert(zvp_hires_required_movie_spec(ZVP_HIRES_MODE_OFF, ZVP_OPENGATE_MODE_2K_FULL_24P) == ZVP_MOVIE_SPEC_HD_24P);
-    assert(zvp_hires_required_movie_spec(ZVP_HIRES_MODE_OFF, ZVP_OPENGATE_MODE_2K_FULL_30P) == ZVP_MOVIE_SPEC_HD_30P);
-    assert(zvp_hires_required_movie_spec(ZVP_HIRES_MODE_OFF, ZVP_OPENGATE_MODE_51K_32) == ZVP_MOVIE_SPEC_4K_30P);
+    assert(zvp_hires_required_movie_spec(ZVP_HIRES_MODE_OFF, ZVP_OPENGATE_MODE_BINNING_30P) == ZVP_MOVIE_SPEC_HD_30P);
+    /* 已移除的旧版 1/2/3 值不再覆盖录制规格 */
+    assert(zvp_hires_required_movie_spec(ZVP_HIRES_MODE_OFF, 1u) == ZVP_MOVIE_SPEC_STOCK);
+    assert(zvp_hires_required_movie_spec(ZVP_HIRES_MODE_OFF, 2u) == ZVP_MOVIE_SPEC_STOCK);
+    assert(zvp_hires_required_movie_spec(ZVP_HIRES_MODE_OFF, 3u) == ZVP_MOVIE_SPEC_STOCK);
+    assert(zvp_hires_required_movie_spec(ZVP_HIRES_MODE_49K_150M, 2u) == ZVP_MOVIE_SPEC_4K_30P);
     assert(zvp_hires_required_movie_spec(ZVP_HIRES_MODE_HD_8B_422_50M, ZVP_OPENGATE_MODE_OFF) == ZVP_MOVIE_SPEC_HD_30P);
 }
 
@@ -4050,13 +4389,16 @@ static void test_opengate_32_modes_and_guards(void)
 {
     uint32_t cnt = 0u;
     const zvp_opengate_site_t *sites = zvp_opengate_get_sites(&cnt);
-    assert(sites != NULL && cnt == ZVP_OPENGATE_SITE_COUNT);
+    assert(sites != NULL && cnt == ZVP_OPENGATE_SITE_COUNT && cnt == 37u);
     for (uint32_t i = 0u; i < cnt; i++) {
         assert(sites[i].pa >= ZVP_OPENGATE_AVCAM_PA_BASE);
         assert(sites[i].len == 2u || sites[i].len == 4u);
         assert((sites[i].pa & (sites[i].len - 1u)) == 0u);
         assert((sites[i].pa >> 12) == ((sites[i].pa + sites[i].len - 1u) >> 12));
         assert(memcmp(sites[i].stock, sites[i].patched, sites[i].len) != 0);
+        assert(sites[i].group == ZVP_OPENGATE_GRP_MODE10 ||
+               sites[i].group == ZVP_OPENGATE_GRP_TIMING24P ||
+               sites[i].group == ZVP_OPENGATE_GRP_UNCROP);
     }
 
     mock_og_reset();
@@ -4068,60 +4410,49 @@ static void test_opengate_32_modes_and_guards(void)
     zvp_opengate_init(&ctx, &ops);
     assert(!zvp_opengate_is_enabled(&ctx));
 
-    /* 1. ORIL 头不匹配必须拒绝任何写入 */
+    /* 1. 旧配置 1/2/3 与越界值自动归零回归测试（仅保留 0 / 4 / 5 布局兼容） */
+    assert(zvp_opengate_sanitize_mode(0u) == ZVP_OPENGATE_MODE_OFF);
+    assert(zvp_opengate_sanitize_mode(1u) == ZVP_OPENGATE_MODE_OFF);
+    assert(zvp_opengate_sanitize_mode(2u) == ZVP_OPENGATE_MODE_OFF);
+    assert(zvp_opengate_sanitize_mode(3u) == ZVP_OPENGATE_MODE_OFF);
+    assert(zvp_opengate_sanitize_mode(4u) == ZVP_OPENGATE_MODE_BINNING_24P);
+    assert(zvp_opengate_sanitize_mode(5u) == ZVP_OPENGATE_MODE_BINNING_30P);
+    assert(zvp_opengate_sanitize_mode(6u) == ZVP_OPENGATE_MODE_OFF);
+    assert(zvp_opengate_sanitize_mode(255u) == ZVP_OPENGATE_MODE_OFF);
+
+    /* 已废弃的 1/2/3 与非法枚举值必须在写入前直接拒绝 */
+    assert(zvp_opengate_set_mode(&ctx, (zvp_opengate_mode_t)1) < 0);
+    assert(zvp_opengate_set_mode(&ctx, (zvp_opengate_mode_t)2) < 0);
+    assert(zvp_opengate_set_mode(&ctx, (zvp_opengate_mode_t)3) < 0);
+    assert(zvp_opengate_set_mode(&ctx, ZVP_OPENGATE_MODE_COUNT) < 0);
+    assert(g_mock_og.write_calls == 0u);
+    assert(!zvp_opengate_is_enabled(&ctx));
+
+    /* 2. ORIL 头不匹配必须拒绝任何写入 */
     g_mock_og.oril_hdr[0xB8] ^= 0x11u;
-    assert(zvp_opengate_set_mode(&ctx, ZVP_OPENGATE_MODE_51K_32) < 0);
+    assert(zvp_opengate_set_mode(&ctx, ZVP_OPENGATE_MODE_BINNING_24P) < 0);
     assert(ctx.last_err == ZVP_OPENGATE_ERR_ORIL_HDR);
     assert(g_mock_og.write_calls == 0u);
     mock_og_reset();
 
-    /* 2. preflight 发现异常字节时必须零写入拒绝 */
-    g_mock_og.site_buf[6][0] = 0xAAu;
-    assert(zvp_opengate_set_mode(&ctx, ZVP_OPENGATE_MODE_2K_FULL_24P) < 0);
+    /* 3. preflight 发现异常字节时必须零写入拒绝 */
+    g_mock_og.site_buf[2][0] = 0xAAu;
+    assert(zvp_opengate_set_mode(&ctx, ZVP_OPENGATE_MODE_BINNING_24P) < 0);
     assert(ctx.last_err == ZVP_OPENGATE_ERR_PREFLIGHT);
-    assert(ctx.last_err_site == 6);
+    assert(ctx.last_err_site == 2);
     assert(g_mock_og.write_calls == 0u);
 
-    /* 3. 5.1K/4.1K 仅改 Group A (ExlHelper 4 位点) */
+    /* 4. 开启 合并采样 24p：写入 Mode10(13) + Timing24p(4) + Uncrop(20) = 37 处 */
     mock_og_reset();
-    assert(zvp_opengate_set_mode(&ctx, ZVP_OPENGATE_MODE_51K_32) == 0);
+    assert(zvp_opengate_set_mode(&ctx, ZVP_OPENGATE_MODE_BINNING_24P) == 0);
     assert(zvp_opengate_is_enabled(&ctx));
-    assert(ctx.last_written == 4u);
-    for (uint32_t i = 0u; i < cnt; i++) {
-        const uint8_t *exp = (sites[i].group == ZVP_OPENGATE_GRP_EXL) ? sites[i].patched : sites[i].stock;
-        assert(memcmp(g_mock_og.site_buf[i], exp, sites[i].len) == 0);
-    }
-
-    /* 4. 切换到全幅 2K 24p：追加写入 Mode 10 (13) + Timing (4) + Uncrop (20) + M10 Aspect (1) = 38 处变化 */
-    assert(zvp_opengate_set_mode(&ctx, ZVP_OPENGATE_MODE_2K_FULL_24P) == 0);
-    assert(ctx.mode == ZVP_OPENGATE_MODE_2K_FULL_24P);
-    assert(ctx.last_written == 38u);
+    assert(ctx.mode == ZVP_OPENGATE_MODE_BINNING_24P);
+    assert(ctx.last_written == 37u);
     for (uint32_t i = 0u; i < cnt; i++) {
         assert(memcmp(g_mock_og.site_buf[i], sites[i].patched, sites[i].len) == 0);
     }
 
-    /* 5. 从 2K 24p 切至 2K 25/30p：仅恢复 Group C (4 处 Timing)，保持 Exl+Mode10+Uncrop+M10 Aspect */
-    assert(zvp_opengate_set_mode(&ctx, ZVP_OPENGATE_MODE_2K_FULL_30P) == 0);
-    assert(ctx.mode == ZVP_OPENGATE_MODE_2K_FULL_30P);
-    assert(ctx.last_written == 4u);
-    for (uint32_t i = 0u; i < cnt; i++) {
-        const uint8_t *exp = (sites[i].group == ZVP_OPENGATE_GRP_TIMING24P) ? sites[i].stock : sites[i].patched;
-        assert(memcmp(g_mock_og.site_buf[i], exp, sites[i].len) == 0);
-    }
-
-    /* 6. 从 2K 30p 切至 合并采样 24p：恢复 Exl(4) + M10 Aspect(1) 回 16:9，并开启 Timing24p(4) = 9 处 */
-    assert(zvp_opengate_set_mode(&ctx, ZVP_OPENGATE_MODE_BINNING_24P) == 0);
-    assert(ctx.mode == ZVP_OPENGATE_MODE_BINNING_24P);
-    assert(ctx.last_written == 9u);
-    for (uint32_t i = 0u; i < cnt; i++) {
-        bool active = (sites[i].group == ZVP_OPENGATE_GRP_MODE10 ||
-                       sites[i].group == ZVP_OPENGATE_GRP_TIMING24P ||
-                       sites[i].group == ZVP_OPENGATE_GRP_UNCROP);
-        const uint8_t *exp = active ? sites[i].patched : sites[i].stock;
-        assert(memcmp(g_mock_og.site_buf[i], exp, sites[i].len) == 0);
-    }
-
-    /* 7. 从 合并采样 24p 切至 合并采样 25/30p：仅恢复 Timing24p(4)，其余保持 */
+    /* 5. 从 合并采样 24p 切至 合并采样 25/30p：仅恢复 Timing24p(4)，其余保持 */
     assert(zvp_opengate_set_mode(&ctx, ZVP_OPENGATE_MODE_BINNING_30P) == 0);
     assert(ctx.mode == ZVP_OPENGATE_MODE_BINNING_30P);
     assert(ctx.last_written == 4u);
@@ -4132,41 +4463,39 @@ static void test_opengate_32_modes_and_guards(void)
         assert(memcmp(g_mock_og.site_buf[i], exp, sites[i].len) == 0);
     }
 
-    /* 8. 从 OFF 直接开启 合并采样 24p (13+4+20 = 37 处)，并验证写失败精确回滚至前一个有效状态 (2K 30p) */
-    assert(zvp_opengate_set_mode(&ctx, ZVP_OPENGATE_MODE_2K_FULL_30P) == 0);
-    g_mock_og.fail_write_site = 18;
-    assert(zvp_opengate_set_mode(&ctx, ZVP_OPENGATE_MODE_2K_FULL_24P) < 0);
+    /* 6. 写失败精确回滚至前一个有效状态 (合并采样 25/30p) */
+    g_mock_og.fail_write_site = 14; /* 位于 Group C (TIMING24P: 13..16) */
+    assert(zvp_opengate_set_mode(&ctx, ZVP_OPENGATE_MODE_BINNING_24P) < 0);
     assert(ctx.last_err == ZVP_OPENGATE_ERR_WRITE_ROLLED);
-    assert(ctx.last_err_site == 18);
-    assert(ctx.mode == ZVP_OPENGATE_MODE_2K_FULL_30P);
+    assert(ctx.last_err_site == 14);
+    assert(ctx.mode == ZVP_OPENGATE_MODE_BINNING_30P);
     for (uint32_t i = 0u; i < cnt; i++) {
         const uint8_t *exp = (sites[i].group == ZVP_OPENGATE_GRP_TIMING24P) ? sites[i].stock : sites[i].patched;
         assert(memcmp(g_mock_og.site_buf[i], exp, sites[i].len) == 0);
     }
 
-    /* 9. shutdown 完整还原所有 42 个位点回原厂 16:9，且写失败时返回负值 */
+    /* 7. shutdown 完整还原全部 37 个位点回原厂，且写失败时返回负值并可重试还原 */
     g_mock_og.fail_write_site = -1;
     assert(zvp_opengate_shutdown(&ctx) == 0);
     assert(!zvp_opengate_is_enabled(&ctx));
     assert(ctx.last_err == ZVP_OPENGATE_ERR_NONE);
-    assert(ctx.last_written == 38u);
+    assert(ctx.last_written == 33u);
     for (uint32_t i = 0u; i < cnt; i++) {
         assert(memcmp(g_mock_og.site_buf[i], sites[i].stock, sites[i].len) == 0);
     }
 
     assert(zvp_opengate_set_mode(&ctx, ZVP_OPENGATE_MODE_BINNING_24P) == 0);
     assert(ctx.last_written == 37u);
-    assert(zvp_opengate_shutdown(&ctx) == 0);
-    assert(ctx.last_written == 37u);
-
-    assert(zvp_opengate_set_mode(&ctx, ZVP_OPENGATE_MODE_51K_32) == 0);
     g_mock_og.fail_write_site = 1;
     assert(zvp_opengate_shutdown(&ctx) < 0);
     assert(ctx.last_err == ZVP_OPENGATE_ERR_WRITE_ROLLED);
     g_mock_og.fail_write_site = -1;
     assert(zvp_opengate_shutdown(&ctx) == 0);
+    assert(ctx.last_written == 37u);
 }
+#endif /* ZVP_FEAT_HIRES */
 
+#if ZVP_FEAT_LUT
 static void test_lut_favorites_and_v3_migration(void)
 {
     reset_mock_lut_hw_and_disk();
@@ -4237,6 +4566,7 @@ static void test_lut_favorites_and_v3_migration(void)
     assert(zvp_lut_favorite_count(&ctx) == 0u);
     assert(!zvp_lut_is_favorite(&ctx, 5u));
 }
+
 
 static void test_lut_negative_contrast_curve(void)
 {
@@ -4309,12 +4639,6 @@ static void test_lut_negative_contrast_curve(void)
     }
 }
 
-static int8_t test_sext7(uint32_t b)
-{
-    uint32_t v = b & 0x7Fu;
-    return (v & 0x40u) ? (int8_t)(v | 0xFFFFFF80u) : (int8_t)v;
-}
-
 static void test_lut_strength_blend_coef8_sat_wb_split_v4_migration(void)
 {
     /* 1. 二.1: <=100% 强度优先走硬件 lut_blend_y/c (保留 7-bit 网格无量化损失)，>100% 缩放网格 */
@@ -4355,6 +4679,7 @@ static void test_lut_strength_blend_coef8_sat_wb_split_v4_migration(void)
     assert(out_sat_lo.lut_blend_c < base.lut_blend_c && out_sat_lo.lut_blend_c >= 1u);
     assert(out_sat_lo.dyn_sat_mul_q10 < base.dyn_sat_mul_q10);
 
+#if ZVP_FEAT_PALETTE
     /* 调色盘负对比度（STYLE ny > 0）4v(1-v) 端区防起雾保护 */
     zvp_palette_ctx_t pal;
     zvp_palette_init(&pal);
@@ -4368,6 +4693,7 @@ static void test_lut_strength_blend_coef8_sat_wb_split_v4_migration(void)
     zvp_palette_compose_packet(&pal, &lin_base, &pal_out);
     assert(pal_out.ec_sub1_y96[0] == 0u);
     assert(pal_out.ec_sub1_y96[95] == 65500u);
+#endif
 
     /* 3. 二.3: Per-Look WB Shift + Split-Toning (经 g_zvp_stock_lut3d_perm 置换写入) */
     zvp_lut_slot_packet_t zero_lut_base, ext_out;
@@ -4392,7 +4718,7 @@ static void test_lut_strength_blend_coef8_sat_wb_split_v4_migration(void)
     assert(sh1_cb > 0 && sh1_cr < 0);
     assert(sh0_cb > 0 && sh0_cb < sh1_cb);
     assert(hi3_cb < 0 && hi3_cr > 0);
-    assert(hi4_cb < 0 && -hi4_cb < -hi3_cb);
+    assert(hi4_cb == 0);
 
     /* 4. zvp_color.cfg v4 -> v5 迁移 + 13 参数调节/取消回滚/重启持久化 */
     reset_mock_lut_hw_and_disk();
@@ -4411,6 +4737,9 @@ static void test_lut_strength_blend_coef8_sat_wb_split_v4_migration(void)
     v4.looks[0].adjust = ctx.default_adjust[6];
     v4.looks[0].adjust.contrast = 3;
     v4.sharpness[0] = -2;
+    memcpy(v4.looks[1].id, ctx.look_ids[7], ZVP_LUT_ID_BYTES);
+    v4.looks[1].adjust = ctx.default_adjust[7];
+    v4.sharpness[1] = ZVP_LUT_SHARPNESS_NATIVE;
     v4.favorite_count = 1u;
     memcpy(v4.favorite_ids[0], ctx.look_ids[6], ZVP_LUT_ID_BYTES);
     v4.crc32 = zvp_lut_crc32(&v4, sizeof(v4) - sizeof(v4.crc32));
@@ -4421,6 +4750,7 @@ static void test_lut_strength_blend_coef8_sat_wb_split_v4_migration(void)
     assert(zvp_lut_boot_activate(&ctx) == 0);
     assert(ctx.active_sel == 6u);
     assert(ctx.adjust[6].contrast == 3 && ctx.sharpness[6] == -2);
+    assert(ctx.sharpness[7] == 0);
     assert(ctx.ext_adjust[6].wb_ba == 0 && ctx.ext_adjust[6].split_hi == 0);
     assert(zvp_lut_is_favorite(&ctx, 6u));
 
@@ -4446,8 +4776,491 @@ static void test_lut_strength_blend_coef8_sat_wb_split_v4_migration(void)
     zvp_lut_init(&ctx, &ops);
     assert(zvp_lut_boot_activate(&ctx) == 0);
     assert(ctx.ext_adjust[6].wb_gm == -4 && ctx.ext_adjust[6].split_hi == 5);
+
+    /* 验证 v5 (64槽) -> v6 (72槽) 配置平滑迁移，保留收藏、锐度与扩展微调不丢失 */
+    zvp_lut_cfg_disk_v5_t v5;
+    memset(&v5, 0, sizeof(v5));
+    v5.magic = ZVP_LUT_CFG_MAGIC;
+    v5.version = ZVP_LUT_CFG_VERSION_V5;
+    memcpy(v5.selected_id, ctx.look_ids[10], ZVP_LUT_ID_BYTES);
+    memcpy(v5.looks[0].id, ctx.look_ids[10], ZVP_LUT_ID_BYTES);
+    v5.looks[0].adjust = ctx.default_adjust[10];
+    v5.looks[0].adjust.fade = 3;
+    v5.sharpness[0] = -1;
+    v5.grain[0] = 2u;
+    v5.soft[0] = 1u;
+    v5.favorite_count = 1u;
+    memcpy(v5.favorite_ids[0], ctx.look_ids[10], ZVP_LUT_ID_BYTES);
+    v5.ext_looks[0].wb_ba = 2;
+    v5.ext_looks[0].split_hi = -3;
+    v5.crc32 = zvp_lut_crc32(&v5, sizeof(v5) - sizeof(v5.crc32));
+    memcpy(g_mock_lut_cfg_disk, &v5, sizeof(v5));
+    g_mock_lut_cfg_disk_len = sizeof(v5);
+
+    zvp_lut_init(&ctx, &ops);
+    assert(zvp_lut_boot_activate(&ctx) == 0);
+    assert(ctx.active_sel == 10u);
+    assert(ctx.adjust[10].fade == 3 && ctx.sharpness[10] == -1);
+    assert(ctx.grain[10] == 2u && ctx.soft[10] == 1u);
+    assert(ctx.ext_adjust[10].wb_ba == 2 && ctx.ext_adjust[10].split_hi == -3);
+    assert(zvp_lut_is_favorite(&ctx, 10u));
 }
 
+static void test_lut_p0_color_engine_upgrades(void)
+{
+    zvp_lut_slot_packet_t base, out;
+    zvp_lut_fill_stock_packet(&base);
+
+    /* 1. EC_Gamma 4096..8192 高光余量解锁：highlights=-9 时 sub1[79..94] 不再全为 65500 且全表严格单调递增 */
+    {
+        zvp_lut_adjust_t adj_hi = { .highlights = -9, .strength10 = 10u };
+        zvp_lut_apply_adjust_ext_to_packet(&base, adj_hi, NULL, &out);
+        for (uint32_t i = 79u; i <= 94u; i++) {
+            assert(out.ec_sub1_y96[i] < 65500u);
+        }
+        assert(out.ec_sub1_y96[95] == 65500u);
+        for (uint32_t i = 87u; i <= 94u; i++) {
+            assert(out.ec_sub0_y96[i] < 65500u);
+        }
+        assert(out.ec_sub0_y96[95] == 65500u);
+        for (uint32_t i = 1u; i < 96u; i++) {
+            assert(out.ec_sub0_y96[i] > out.ec_sub0_y96[i - 1u]);
+            assert(out.ec_sub1_y96[i] > out.ec_sub1_y96[i - 1u]);
+        }
+
+        /* highlights = -1, -2, -3 时严格满足 y_new[i] <= y_orig[i]（无中亮部鼓包提亮） */
+        const int8_t mild_hs[3] = { -1, -2, -3 };
+        for (uint32_t k = 0u; k < 3u; k++) {
+            zvp_lut_slot_packet_t out_mild;
+            zvp_lut_adjust_t adj_mild = { .highlights = mild_hs[k], .strength10 = 10u };
+            zvp_lut_apply_adjust_ext_to_packet(&base, adj_mild, NULL, &out_mild);
+            for (uint32_t i = 0u; i < 96u; i++) {
+                assert(out_mild.ec_sub0_y96[i] <= base.ec_sub0_y96[i]);
+                assert(out_mild.ec_sub1_y96[i] <= base.ec_sub1_y96[i]);
+                if (i > 0u) {
+                    assert(out_mild.ec_sub0_y96[i] >= out_mild.ec_sub0_y96[i - 1u]);
+                    assert(out_mild.ec_sub1_y96[i] >= out_mild.ec_sub1_y96[i - 1u]);
+                }
+            }
+        }
+
+        /* highlights=+9 维持平滑提亮与单调不减 */
+        zvp_lut_adjust_t adj_hi_pos = { .highlights = 9, .strength10 = 10u };
+        zvp_lut_apply_adjust_ext_to_packet(&base, adj_hi_pos, NULL, &out);
+        assert(out.ec_sub1_y96[60] >= base.ec_sub1_y96[60]);
+        for (uint32_t i = 1u; i < 96u; i++) {
+            assert(out.ec_sub0_y96[i] >= out.ec_sub0_y96[i - 1u] && out.ec_sub0_y96[i] <= 65500u);
+            assert(out.ec_sub1_y96[i] >= out.ec_sub1_y96[i - 1u] && out.ec_sub1_y96[i] <= 65500u);
+        }
+    }
+
+    /* 2. coef8[0..3] 统一 [-255, 255] 上下界：高饱和与高强度不再被 -127 提前截断 */
+    {
+        /* 原厂 k_stock_coef8_6500k[2] = -107，在 saturation=+9 (sat_mul=1.63) 时应约为 -174 */
+        zvp_lut_adjust_t adj_sat = { .saturation = 9, .strength10 = 10u };
+        zvp_lut_apply_adjust_ext_to_packet(&base, adj_sat, NULL, &out);
+        assert(out.photo_coef[2] < -127 && out.photo_coef[2] >= -255);
+        assert(out.live_coef[2]  < -127 && out.live_coef[2]  >= -255);
+
+        /* strength10=20 插值负交叉项也应突破 -127 到达 [-255, -128] */
+        zvp_lut_slot_packet_t neg_coef_base = base;
+        neg_coef_base.photo_coef[2] = -160;
+        neg_coef_base.live_coef[2]  = -160;
+        zvp_lut_adjust_t adj_str = { .strength10 = 20u };
+        zvp_lut_apply_adjust_ext_to_packet(&neg_coef_base, adj_str, NULL, &out);
+        assert(out.photo_coef[2] == -213 && out.live_coef[2] == -213);
+    }
+
+    /* 3. strength10=20 超 100% 强度：3D LUT 大矢量 (dCb, dCr) 软膝保色相角不拐折 */
+    {
+        zvp_lut_slot_packet_t lut_src = base;
+        memset(lut_src.grid1620, 0, sizeof(lut_src.grid1620));
+        uint16_t hw_test = g_zvp_stock_lut3d_perm[2u * 81u + 6u * 9u + 5u];
+        lut_src.grid1620[hw_test] = (((uint32_t)50 & 0x7Fu) << 16) |
+                                    (((uint32_t)45 & 0x7Fu) << 8) |
+                                    ((uint32_t)27 & 0x7Fu);
+        zvp_lut_adjust_t adj_20 = { .strength10 = 20u };
+        zvp_lut_apply_adjust_ext_to_packet(&lut_src, adj_20, NULL, &out);
+        int8_t dy  = test_sext7(out.grid1620[hw_test] >> 16);
+        int8_t dcb = test_sext7(out.grid1620[hw_test] >> 8);
+        int8_t dcr = test_sext7(out.grid1620[hw_test]);
+        assert(dy > 50 && dy <= 63);
+        assert(dcb > 45 && dcb < 63 && dcr > 27 && dcr < 54);
+        double ratio = (double)dcb / (double)dcr;
+        double expect_ratio = 45.0 / 27.0;
+        double diff = (ratio > expect_ratio) ? (ratio - expect_ratio) : (expect_ratio - ratio);
+        assert(diff < 0.06);
+    }
+
+    /* 4. strength10=3 + split_sh=5 解耦：保持 lut_blend_c=32 完整生效且 iy=4 纯白层零染色 */
+    {
+        zvp_lut_slot_packet_t src_colored = base;
+        memset(src_colored.grid1620, 0, sizeof(src_colored.grid1620));
+        uint16_t hw_mid = g_zvp_stock_lut3d_perm[2u * 81u + 7u * 9u + 2u];
+        src_colored.grid1620[hw_mid] = (((uint32_t)20 & 0x7Fu) << 16) |
+                                       (((uint32_t)30 & 0x7Fu) << 8) |
+                                       ((uint32_t)(-20) & 0x7Fu);
+        src_colored.lut_blend_y = 32u;
+        src_colored.lut_blend_c = 32u;
+
+        zvp_lut_adjust_t adj_low = { .strength10 = 3u };
+        zvp_lut_ext_adjust_t ext_split = { .split_sh = 5, .split_hi = -5 };
+        zvp_lut_apply_adjust_ext_to_packet(&src_colored, adj_low, &ext_split, &out);
+        assert(out.lut_blend_y == 32u && out.lut_blend_c == 32u);
+
+        uint16_t hw_sh0 = g_zvp_stock_lut3d_perm[0u * 81u + 4u * 9u + 4u];
+        uint16_t hw_sh1 = g_zvp_stock_lut3d_perm[1u * 81u + 4u * 9u + 4u];
+        uint16_t hw_hi4 = g_zvp_stock_lut3d_perm[4u * 81u + 4u * 9u + 4u];
+        int8_t sh1_cb = test_sext7(out.grid1620[hw_sh1] >> 8);
+        int8_t sh1_cr = test_sext7(out.grid1620[hw_sh1]);
+        int8_t hi4_cb = test_sext7(out.grid1620[hw_hi4] >> 8);
+        int8_t hi4_cr = test_sext7(out.grid1620[hw_hi4]);
+        assert(sh1_cb <= -10 && sh1_cr >= 11);
+        assert(hi4_cb == 0 && hi4_cr == 0);
+
+        /* fade=9 放开 iy=0 黑位染色上限；fade=0 保持 iy=0 极暗收敛 */
+        zvp_lut_slot_packet_t out_fade9;
+        zvp_lut_adjust_t adj_fade9 = { .fade = 9u, .strength10 = 3u };
+        zvp_lut_apply_adjust_ext_to_packet(&src_colored, adj_fade9, &ext_split, &out_fade9);
+        int8_t sh0_f0 = test_sext7(out.grid1620[hw_sh0] >> 8);
+        int8_t sh0_f9 = test_sext7(out_fade9.grid1620[hw_sh0] >> 8);
+        assert(-sh0_f0 >= 1 && -sh0_f0 <= 2);
+        assert(-sh0_f9 > -sh0_f0);
+
+        /* strength10=3 + highlights=-9 (非黑白)：bake_lut3d 必须保持 lut_blend_c==32 且高光去饱和完整生效 */
+        zvp_lut_slot_packet_t out_low_hi;
+        zvp_lut_adjust_t adj_low_hi = { .highlights = -9, .strength10 = 3u };
+        zvp_lut_apply_adjust_ext_to_packet(&src_colored, adj_low_hi, NULL, &out_low_hi);
+        assert(out_low_hi.lut_blend_y == 32u && out_low_hi.lut_blend_c == 32u);
+        uint16_t hw_hi_sat_low = g_zvp_stock_lut3d_perm[4u * 81u + 8u * 9u + 4u];
+        int8_t dcb_low_hi = test_sext7(out_low_hi.grid1620[hw_hi_sat_low] >> 8);
+        assert(dcb_low_hi < 0 && (128.0 + (double)dcb_low_hi * 0.75) > 0.0);
+    }
+
+    /* 5. 非黑白耦合补偿 + 黑白滤镜在 contrast=+9, highlights=-9 下零彩色偏移 */
+    {
+        /* 5a. 非黑白滤镜正对比度抑制饱和 + 压高光柔和去饱和 (不反转符号) */
+        zvp_lut_slot_packet_t out_color;
+        zvp_lut_adjust_t adj_cc = { .contrast = 9, .highlights = -9, .strength10 = 10u };
+        zvp_lut_apply_adjust_ext_to_packet(&base, adj_cc, NULL, &out_color);
+        assert(out_color.photo_coef[4] < base.photo_coef[4]);
+        uint16_t hw_hi_sat = g_zvp_stock_lut3d_perm[4u * 81u + 8u * 9u + 4u]; /* iy=4, icb=8 (Cb=+128), icr=4 */
+        uint16_t hw_hi_gray = g_zvp_stock_lut3d_perm[4u * 81u + 4u * 9u + 4u];
+        int8_t sat_dcb = test_sext7(out_color.grid1620[hw_hi_sat] >> 8);
+        int8_t sat_dcr = test_sext7(out_color.grid1620[hw_hi_sat]);
+        int8_t gray_dcb = test_sext7(out_color.grid1620[hw_hi_gray] >> 8);
+        int8_t gray_dcr = test_sext7(out_color.grid1620[hw_hi_gray]);
+        assert(sat_dcb < 0 && sat_dcr == 0);
+        assert((128.0 + (double)sat_dcb * 0.75) > 0.0);
+        assert(gray_dcb == 0 && gray_dcr == 0);
+
+        /* 5b. 黑白滤镜在 contrast=+9, highlights=-9 下绝对保持中性零色彩偏移 */
+        zvp_lut_slot_packet_t mono_src = base;
+        for (uint32_t r = 0u; r < 3u; r++) {
+            mono_src.photo_matrix[r * 3u + 0u] = 306;
+            mono_src.photo_matrix[r * 3u + 1u] = 601;
+            mono_src.photo_matrix[r * 3u + 2u] = 117;
+            mono_src.live_matrix[r * 3u + 0u]  = 306;
+            mono_src.live_matrix[r * 3u + 1u]  = 601;
+            mono_src.live_matrix[r * 3u + 2u]  = 117;
+        }
+        memset(mono_src.grid1620, 0, sizeof(mono_src.grid1620));
+        zvp_lut_slot_packet_t mono_out;
+        zvp_lut_apply_adjust_ext_to_packet(&mono_src, adj_cc, NULL, &mono_out);
+        assert(memcmp(mono_out.photo_matrix, mono_src.photo_matrix, sizeof(mono_src.photo_matrix)) == 0);
+        assert(memcmp(mono_out.photo_coef, mono_src.photo_coef, sizeof(mono_src.photo_coef)) == 0);
+        assert(memcmp(mono_out.live_coef, mono_src.live_coef, sizeof(mono_src.live_coef)) == 0);
+        for (uint32_t i = 0u; i < ZVP_COLOR_LUT3D_ENTRIES; i++) {
+            assert(test_sext7(mono_out.grid1620[i] >> 8) == 0);
+            assert(test_sext7(mono_out.grid1620[i]) == 0);
+        }
+    }
+}
+
+static void wr_le16s_test(uint8_t *p, int16_t v)
+{
+    uint16_t u = (uint16_t)v;
+    p[0] = (uint8_t)(u & 0xFFu);
+    p[1] = (uint8_t)((u >> 8) & 0xFFu);
+}
+
+static double fabs_test(double v)
+{
+    return (v < 0.0) ? -v : v;
+}
+
+static void test_lut_p1_orthogonality_and_adaptive_dyn_coef(void)
+{
+    assert(sizeof(zvp_color_bank_t) == 2640u);
+    assert(sizeof(zvp_color_shm_t) <= ZVP_COLOR_SHM_SIZE);
+    assert(offsetof(zvp_color_bank_t, lut_bypass_hi) == 83u);
+
+    /* 1. T_mat 共轭中性态恒等性：M_srgb=I 时 M_hw=I 零漂移 */
+    {
+        const double id_srgb[3][3] = {
+            { 1.0, 0.0, 0.0 },
+            { 0.0, 1.0, 0.0 },
+            { 0.0, 0.0, 1.0 },
+        };
+        double hw_id[3][3];
+        zvp_lut_srgb_to_hw_matrix3x3(id_srgb, hw_id);
+        for (int r = 0; r < 3; r++) {
+            for (int c = 0; c < 3; c++) {
+                double expect = (r == c) ? 1.0 : 0.0;
+                assert(fabs_test(hw_id[r][c] - expect) < 1e-12);
+            }
+        }
+        int16_t qmat[9] = { 1024, 0, 0, 0, 1024, 0, 0, 0, 1024 };
+        zvp_lut_conjugate_srgb_left_mul_q10(id_srgb, qmat);
+        assert(qmat[0] == 1024 && qmat[4] == 1024 && qmat[8] == 1024);
+        assert(qmat[1] == 0 && qmat[2] == 0 && qmat[3] == 0 &&
+               qmat[5] == 0 && qmat[6] == 0 && qmat[7] == 0);
+    }
+
+    /* 2. WB (wb_ba 单独调节) 与调色盘冷暖轴在 T * M_hw * T^{-1} 下三通道严格正交无蓝->绿串色 */
+    {
+        zvp_lut_slot_packet_t base, wb_out;
+        zvp_lut_fill_stock_packet(&base);
+        zvp_lut_ext_adjust_t ext_ba = { .wb_ba = 9 };
+        zvp_lut_adjust_t adj10 = { .strength10 = 10u };
+        zvp_lut_apply_adjust_ext_to_packet(&base, adj10, &ext_ba, &wb_out);
+
+        double hw_wb[3][3], srgb_wb[3][3];
+        for (int r = 0; r < 3; r++) {
+            for (int c = 0; c < 3; c++) {
+                hw_wb[r][c] = (double)wb_out.photo_matrix[r * 3 + c] / 1024.0;
+            }
+        }
+        zvp_lut_hw_to_srgb_matrix3x3(hw_wb, srgb_wb);
+        for (int r = 0; r < 3; r++) {
+            for (int c = 0; c < 3; c++) {
+                if (r != c) {
+                    assert(fabs_test(srgb_wb[r][c]) < 2.5e-3);
+                }
+            }
+        }
+        assert(srgb_wb[0][0] > 1.0 && srgb_wb[2][2] < 1.0);
+        assert(srgb_wb[1][1] > 0.85 && srgb_wb[1][1] < 1.10);
+        /* 仅调 WB-BA 时蓝->绿与绿->蓝串色在等效 sRGB 空间几乎为零 */
+        assert(fabs_test(srgb_wb[1][2]) < 2.5e-3 && fabs_test(srgb_wb[2][1]) < 2.5e-3);
+
+#if ZVP_FEAT_PALETTE
+        /* 调色盘纯冷暖轴 (style_x=0 避免降饱和混合，wb_x=90, wb_y=0) 同理正交 */
+        zvp_palette_ctx_t pal;
+        zvp_palette_init(&pal);
+        zvp_palette_set_enabled(&pal, true);
+        zvp_palette_set_coords(&pal, ZVP_PALETTE_MODE_STYLE, 0, 0);
+        zvp_palette_set_coords(&pal, ZVP_PALETTE_MODE_WB, 90, 0);
+        zvp_lut_slot_packet_t pal_out;
+        zvp_palette_compose_packet(&pal, &base, &pal_out);
+        double hw_pal[3][3], srgb_pal[3][3];
+        for (int r = 0; r < 3; r++) {
+            for (int c = 0; c < 3; c++) {
+                hw_pal[r][c] = (double)pal_out.photo_matrix[r * 3 + c] / 1024.0;
+            }
+        }
+        zvp_lut_hw_to_srgb_matrix3x3(hw_pal, srgb_pal);
+        for (int r = 0; r < 3; r++) {
+            for (int c = 0; c < 3; c++) {
+                if (r != c) {
+                    assert(fabs_test(srgb_pal[r][c]) < 2.5e-3);
+                }
+            }
+        }
+        assert(srgb_pal[0][0] > 1.0 && srgb_pal[2][2] < 1.0);
+#endif
+    }
+
+    /* 3. 24-Coef 分象限比例自适应 + lut_bypass_hi 从 ZPLOOK01 到 SHM Bank 完整透传 */
+    {
+        reset_mock_lut_hw_and_disk();
+        zvp_lut_platform_ops_t ops;
+        init_default_lut_ops(&ops);
+        zvp_lut_ctx_t ctx;
+        zvp_lut_init(&ctx, &ops);
+        assert(zvp_lut_boot_activate(&ctx) == 0);
+
+        /* 基于默认内嵌包首条构造 1-look v1 ZPLOOK01：低饱和胶片 + 非对称象限 + lut_bypass_hi=0x07 */
+        static uint8_t test_bundle[ZVP_LUT_BUNDLE_HEADER + ZVP_LUT_BUNDLE_ENTRY + 4u];
+        memcpy(test_bundle, g_zvp_zplook_default_blob, ZVP_LUT_BUNDLE_HEADER);
+        wr_le32_test(test_bundle + 8u, 1u);
+        wr_le32_test(test_bundle + 12u, 1u);
+        wr_le32_test(test_bundle + 16u, ZVP_LUT_BUNDLE_ENTRY);
+        uint8_t *e = test_bundle + ZVP_LUT_BUNDLE_HEADER;
+        memcpy(e, g_zvp_zplook_default_blob + ZVP_LUT_BUNDLE_HEADER, 2600u);
+
+        /* 构造低饱和胶片 8-Coef：交叉项约 0.4x，对角项分别为 ~0.40x / ~0.50x / ~1.60x / ~0.20x(触发下限 0.25) */
+        const int16_t low_sat_coef[8] = { -12, -18, -43, 4, 38, 45, 226, 18 };
+        for (uint32_t i = 0u; i < 8u; i++) {
+            wr_le16s_test(e + 156u + i * 2u, low_sat_coef[i]);
+            wr_le16s_test(e + 172u + i * 2u, low_sat_coef[i]);
+        }
+        e[191] = 0x07u; /* lut_bypass_hi */
+        wr_le32_test(e + ZVP_LUT_BUNDLE_ENTRY - 4u, zvp_lut_crc32(e, ZVP_LUT_BUNDLE_ENTRY - 4u));
+        wr_le32_test(test_bundle + sizeof(test_bundle) - 4u,
+                     zvp_lut_crc32(test_bundle, sizeof(test_bundle) - 4u));
+
+        assert(zvp_lut_hot_import_bytes(&ctx, test_bundle, sizeof(test_bundle), 1, false) == 0);
+        zvp_lut_slot_packet_t pkt;
+        assert(zvp_lut_get_base_slot_packet(&ctx, 1u, &pkt));
+        assert((pkt.flags & ZVP_COLOR_FLAG_DYN_CHROMA) != 0u);
+        assert(pkt.lut_bypass_hi == 0x07u);
+
+        /* 检查 packet_to_bank 透传 lut_bypass_hi 至 SHM */
+        zvp_color_shm_t shm;
+        assert(ops.phys_read(ZVP_COLOR_SHM_PA, &shm, sizeof(shm)) == 0);
+        const zvp_color_bank_t *bank = &shm.banks[shm.active_bank & 1u];
+        assert(bank->lut_bypass_hi == 0x07u);
+
+        /* 6500K 锚点还原精度必须 <= 1 LSB */
+        const int16_t corr_6500k[8] = { -32, -32, -32, -32, 128, 128, 128, 128 };
+        const uint16_t w_6500k[5]   = { 337u, 0u, 0u, 256u, 0u };
+        int16_t out_6500[8] = { 0 };
+        assert(zvp_lut_eval_dyn_coef8(&pkt, true, corr_6500k, w_6500k, out_6500) == 1u);
+        for (uint32_t i = 0u; i < 8u; i++) {
+            int32_t err = (int32_t)out_6500[i] - (int32_t)pkt.photo_coef[i];
+            if (err < 0) err = -err;
+            assert(err <= 1);
+        }
+
+        /* 校验 3200K / 8000K 温漂随各象限饱和度比例等比收敛：i=5 (0.50x) 小于 Standard，i=6 (1.60x) 大于 Standard */
+        zvp_lut_slot_packet_t stock_pkt;
+        zvp_lut_fill_stock_packet(&stock_pkt);
+        const uint16_t w_3200k[5] = { 600u, 0u, 200u, 56u, 200u };
+        const uint16_t w_8000k[5] = { 120u, 0u, 50u, 206u, 80u };
+        int16_t pkt_3200[8], st_3200[8], pkt_8000[8], st_8000[8];
+        assert(zvp_lut_eval_dyn_coef8(&pkt,       true, corr_6500k, w_3200k, pkt_3200) == 1u);
+        assert(zvp_lut_eval_dyn_coef8(&stock_pkt, true, corr_6500k, w_3200k, st_3200)  == 1u);
+        assert(zvp_lut_eval_dyn_coef8(&pkt,       true, corr_6500k, w_8000k, pkt_8000) == 1u);
+        assert(zvp_lut_eval_dyn_coef8(&stock_pkt, true, corr_6500k, w_8000k, st_8000)  == 1u);
+
+        int32_t swing_pkt_5 = (int32_t)pkt_3200[5] - (int32_t)pkt.photo_coef[5];
+        int32_t swing_st_5  = (int32_t)st_3200[5]  - (int32_t)stock_pkt.photo_coef[5];
+        int32_t swing_pkt_6 = (int32_t)pkt_8000[6] - (int32_t)pkt.photo_coef[6];
+        int32_t swing_st_6  = (int32_t)st_8000[6]  - (int32_t)stock_pkt.photo_coef[6];
+        if (swing_pkt_5 < 0) swing_pkt_5 = -swing_pkt_5;
+        if (swing_st_5  < 0) swing_st_5  = -swing_st_5;
+        if (swing_pkt_6 < 0) swing_pkt_6 = -swing_pkt_6;
+        if (swing_st_6  < 0) swing_st_6  = -swing_st_6;
+        assert(swing_pkt_5 < swing_st_5);
+        assert(swing_pkt_6 > swing_st_6);
+
+        /* r_cross 跟随对角饱和度均值 clamp(r_diag_mean, 0.75, 1.25)：
+         * 该用例 ratio_diag = {0.40, 0.50, 1.60, 0.25} -> r_diag_mean = 0.6881 -> 触发下限 0.75 */
+        assert(pkt.dyn_d1[0] == -15);
+        /* i=7 下限 0.25：d2[7] = round(-11 * 0.25) = -3 */
+        assert(pkt.dyn_d2[7] == -3);
+
+        /* 4b. r_cross 回归防护：对角 ~1.0x 但交叉项极低的滤镜不得腰斩色温斜率；高低饱和度钳位在 [0.75, 1.25] */
+        const int16_t low_cross_unit_diag[8] = { 0, 0, -5, 0, 95, 90, 141, 89 };
+        for (uint32_t i = 0u; i < 8u; i++) {
+            wr_le16s_test(e + 156u + i * 2u, low_cross_unit_diag[i]);
+            wr_le16s_test(e + 172u + i * 2u, low_cross_unit_diag[i]);
+        }
+        wr_le32_test(e + ZVP_LUT_BUNDLE_ENTRY - 4u, zvp_lut_crc32(e, ZVP_LUT_BUNDLE_ENTRY - 4u));
+        wr_le32_test(test_bundle + sizeof(test_bundle) - 4u,
+                     zvp_lut_crc32(test_bundle, sizeof(test_bundle) - 4u));
+        assert(zvp_lut_hot_import_bytes(&ctx, test_bundle, sizeof(test_bundle), 1, false) == 0);
+        assert(zvp_lut_get_base_slot_packet(&ctx, 1u, &pkt));
+        assert(pkt.dyn_d1[0] == -20 && pkt.dyn_d1[1] == 21 && pkt.dyn_d1[2] == -33 && pkt.dyn_d1[3] == 26);
+        assert(pkt.dyn_d2[0] == -34 && pkt.dyn_d2[1] == 22 && pkt.dyn_d2[2] == -11 && pkt.dyn_d2[3] == -18);
+
+        /* 超高饱和对角项 (ratio_diag 均触发 1.85 上限)：r_cross 封顶 1.25 */
+        const int16_t high_sat_coef[8] = { -5, 0, -10, 0, 220, 220, 250, 220 };
+        for (uint32_t i = 0u; i < 8u; i++) {
+            wr_le16s_test(e + 156u + i * 2u, high_sat_coef[i]);
+            wr_le16s_test(e + 172u + i * 2u, high_sat_coef[i]);
+        }
+        wr_le32_test(e + ZVP_LUT_BUNDLE_ENTRY - 4u, zvp_lut_crc32(e, ZVP_LUT_BUNDLE_ENTRY - 4u));
+        wr_le32_test(test_bundle + sizeof(test_bundle) - 4u,
+                     zvp_lut_crc32(test_bundle, sizeof(test_bundle) - 4u));
+        assert(zvp_lut_hot_import_bytes(&ctx, test_bundle, sizeof(test_bundle), 1, false) == 0);
+        assert(zvp_lut_get_base_slot_packet(&ctx, 1u, &pkt));
+        assert(pkt.dyn_d1[0] == -25 && pkt.dyn_d2[0] == -43);
+    }
+
+    /* 5. ZPLOOK01 v2 混装包校验、热导入、自定义 24-Coef 透传与 ext_flags=0 回退 P1 */
+    {
+        reset_mock_lut_hw_and_disk();
+        zvp_lut_platform_ops_t ops;
+        init_default_lut_ops(&ops);
+        static zvp_lut_ctx_t ctx;
+        zvp_lut_init(&ctx, &ops);
+        assert(zvp_lut_boot_activate(&ctx) == 0);
+
+        static uint8_t v2_bundle[ZVP_LUT_BUNDLE_HEADER + 2u * ZVP_LUT_BUNDLE_ENTRY_V2 + 4u];
+        memset(v2_bundle, 0, sizeof(v2_bundle));
+        memcpy(v2_bundle, ZVP_LUT_BUNDLE_MAGIC, 8u);
+        wr_le32_test(v2_bundle + 8u, 2u); /* version = 2 */
+        wr_le32_test(v2_bundle + 12u, 2u);
+        wr_le32_test(v2_bundle + 16u, ZVP_LUT_BUNDLE_ENTRY_V2);
+
+        const uint32_t src_esz = rd_le32_test(g_zvp_zplook_default_blob + 16u);
+        uint8_t *e0 = v2_bundle + ZVP_LUT_BUNDLE_HEADER;
+        uint8_t *e1 = e0 + ZVP_LUT_BUNDLE_ENTRY_V2;
+        memcpy(e0, g_zvp_zplook_default_blob + ZVP_LUT_BUNDLE_HEADER, 2600u);
+        memcpy(e1, g_zvp_zplook_default_blob + ZVP_LUT_BUNDLE_HEADER + 1u * src_esz, 2600u);
+
+        /* 条目 0：显式携带专属 24-Coef 参数 (ext_flags = 1) */
+        const int16_t custom_d1[8]  = { -12, 18, -25, 19, 3, -15, -4, -2 };
+        const int16_t custom_d2[8]  = { -28, 15, -9, -12, 14, -21, 5, -7 };
+        const int16_t custom_ref[8] = { -48, -8, -65, -7, 132, 108, 123, 125 };
+        wr_le32_test(e0 + 2600u, ZVP_LUT_ENTRY_EXT_DYN_CHROMA);
+        for (uint32_t i = 0u; i < 8u; i++) {
+            wr_le16s_test(e0 + 2604u + i * 2u, custom_d1[i]);
+            wr_le16s_test(e0 + 2620u + i * 2u, custom_d2[i]);
+            wr_le16s_test(e0 + 2636u + i * 2u, custom_ref[i]);
+        }
+        wr_le32_test(e0 + ZVP_LUT_BUNDLE_ENTRY_V2 - 4u, zvp_lut_crc32(e0, ZVP_LUT_BUNDLE_ENTRY_V2 - 4u));
+
+        /* 条目 1：ext_flags = 0 -> 回退 P1 自适应缩放 */
+        wr_le32_test(e1 + 2600u, 0u);
+        wr_le32_test(e1 + ZVP_LUT_BUNDLE_ENTRY_V2 - 4u, zvp_lut_crc32(e1, ZVP_LUT_BUNDLE_ENTRY_V2 - 4u));
+
+        wr_le32_test(v2_bundle + sizeof(v2_bundle) - 4u,
+                     zvp_lut_crc32(v2_bundle, sizeof(v2_bundle) - 4u));
+
+        uint32_t v2_cnt = 0u, v2_dig = 0u;
+        assert(zvp_lut_validate_bundle(v2_bundle, sizeof(v2_bundle), &v2_cnt, &v2_dig) == 0);
+        assert(v2_cnt == 2u);
+
+        assert(zvp_lut_hot_import_bytes(&ctx, v2_bundle, sizeof(v2_bundle), 1, false) == 0);
+        assert(ctx.bundle_version == 2u);
+        assert(ctx.bundle_entry_size == ZVP_LUT_BUNDLE_ENTRY_V2);
+
+        zvp_lut_slot_packet_t pkt0, pkt1;
+        assert(zvp_lut_get_base_slot_packet(&ctx, 1u, &pkt0));
+        assert(zvp_lut_get_base_slot_packet(&ctx, 2u, &pkt1));
+        assert((pkt0.flags & ZVP_COLOR_FLAG_DYN_CHROMA) != 0u);
+        for (uint32_t i = 0u; i < 8u; i++) {
+            assert(pkt0.dyn_d1[i] == custom_d1[i]);
+            assert(pkt0.dyn_d2[i] == custom_d2[i]);
+            assert(pkt0.dyn_ref_offset[i] == custom_ref[i]);
+        }
+        zvp_color_shm_t shm2;
+        assert(ops.phys_read(ZVP_COLOR_SHM_PA, &shm2, sizeof(shm2)) == 0);
+        const zvp_color_bank_t *bank2 = &shm2.banks[shm2.active_bank & 1u];
+        for (uint32_t i = 0u; i < 8u; i++) {
+            assert(bank2->dyn_d1[i] == custom_d1[i]);
+            assert(bank2->dyn_d2[i] == custom_d2[i]);
+            assert(bank2->dyn_ref_offset[i] == custom_ref[i]);
+        }
+
+        /* 第 2 条 (ext_flags = 0) 必须回退至 P1 缩放结果（不等于全 0 扩展区） */
+        assert((pkt1.flags & ZVP_COLOR_FLAG_DYN_CHROMA) != 0u);
+        assert(pkt1.dyn_d1[0] != 0 || pkt1.dyn_d2[0] != 0);
+
+        /* 非法扩展标志位（如 bit 1）必须被 zvp_lut_validate_bundle 拒绝 */
+        wr_le32_test(e0 + 2600u, 2u);
+        wr_le32_test(e0 + ZVP_LUT_BUNDLE_ENTRY_V2 - 4u, zvp_lut_crc32(e0, ZVP_LUT_BUNDLE_ENTRY_V2 - 4u));
+        wr_le32_test(v2_bundle + sizeof(v2_bundle) - 4u,
+                     zvp_lut_crc32(v2_bundle, sizeof(v2_bundle) - 4u));
+        assert(zvp_lut_validate_bundle(v2_bundle, sizeof(v2_bundle), NULL, NULL) == -EINVAL);
+    }
+}
+#endif /* ZVP_FEAT_LUT */
+
+#if ZVP_FEAT_COLOR_CAL
 static void test_color_cal_monitor_lut_slog(void)
 {
     init_mock_factory_slot0();
@@ -4470,7 +5283,8 @@ static void test_color_cal_monitor_lut_slog(void)
         zvp_cal_params_zero(&zp);
         zvp_cal_build_payload_ex(&linear_base, &zp, false, m, &out);
         assert(out.lut_ch[0][0] == 0u);
-        assert(out.lut_ch[0][32] <= ZVP_CAL_LUT_MAX_VAL && out.lut_ch[0][32] > 1700u);
+        /* LUT position = (10-bit code + 64) / 2047: video white sits at 1004, the points above are headroom */
+        assert(out.lut_ch[0][32] <= 1004u && out.lut_ch[0][32] > 780u && out.lut_ch[0][16] == out.lut_ch[0][32]);
         for (uint32_t i = 1u; i < ZVP_CAL_LUT_POINTS; i++) {
             assert(out.lut_ch[0][i] >= out.lut_ch[0][i - 1u]);
             assert(out.lut_ch[0][i] == out.lut_ch[1][i] && out.lut_ch[0][i] == out.lut_ch[2][i]);
@@ -4483,11 +5297,29 @@ static void test_color_cal_monitor_lut_slog(void)
             assert(row_sum >= 506 && row_sum <= 518);
         }
         if (m == ZVP_CAL_MON_SLOG3_CINE || m == ZVP_CAL_MON_SLOG3) {
-            /* 索引 13 (x=0.40625 约 18% 灰) 应落在 Rec.709 中灰区间 [0.35, 0.50] = [716, 1024] */
-            assert(out.lut_ch[0][13] >= 716u && out.lut_ch[0][13] <= 1024u);
-            /* 暗部 (i=3, x=0.09375, c=95.9) 黑位极低，不发灰 */
-            assert(out.lut_ch[0][3] <= 40u);
+            /* 索引 8 (code 448 约 18% 灰 420) 应落在 Rec.709 中灰区间 [0.35, 0.50] = 位置 [435, 566] */
+            assert(out.lut_ch[0][8] >= 435u && out.lut_ch[0][8] <= 566u);
+            /* 暗部 (i=3, code 128, S-Log3 黑位 95) 贴近视频黑 (位置 128)，不发灰 */
+            assert(out.lut_ch[0][3] <= 168u);
         }
+    }
+
+    /* 1b. 模式表与 PP 自带伽马一一对应：10 项（关闭 + 9 种还原），标签齐全 */
+    assert(ZVP_CAL_MON_COUNT == 10u);
+    for (uint8_t m = 0u; m < ZVP_CAL_MON_COUNT; ++m) {
+        const char *fn = zvp_cal_monitor_label(m, false);
+        const char *sn = zvp_cal_monitor_label(m, true);
+        assert(fn && fn[0] && sn && sn[0]);
+    }
+    {
+        zvp_cal_hw_payload_t out_c1, out_c4;
+        zvp_cal_params_t zp0;
+        zvp_cal_params_zero(&zp0);
+        zvp_cal_build_payload_ex(&linear_base, &zp0, false, ZVP_CAL_MON_CINE1, &out_c1);
+        zvp_cal_build_payload_ex(&linear_base, &zp0, false, ZVP_CAL_MON_CINE4, &out_c4);
+        /* Cine1 归一化提亮中灰、Cine4 压暗中灰 */
+        assert(out_c1.lut_ch[0][9] > 589u);
+        assert(out_c4.lut_ch[0][9] < 564u);
     }
 
     /* 2. 验证不开启屏幕校色时可单独激活 S-Log 仅监看还原、对比原色与持久化复原 */
@@ -4543,6 +5375,7 @@ static void test_color_cal_monitor_lut_slog(void)
     g_mock_cal_cfg_len = sizeof(old_v2);
     g_mock_cal_cfg_exists = true;
 
+    init_mock_factory_slot0(); /* reboot: slot0 is factory again */
     zvp_color_cal_init(&ctx2, &ops);
     assert(zvp_color_cal_boot_activate(&ctx2) == 0);
     assert(ctx2.enabled && ctx2.monitor_lut == ZVP_CAL_MON_OFF);
@@ -4550,20 +5383,5077 @@ static void test_color_cal_monitor_lut_slog(void)
     assert(ctx2.monitor_lut == ZVP_CAL_MON_OFF);
 }
 
+static void test_color_cal_falsecolor(void)
+{
+    /* 1. 默认阈值与文本解析 */
+    zvp_cal_falsecolor_cfg_t cfg;
+    zvp_cal_falsecolor_defaults(&cfg);
+    assert(cfg.below_black == 2.0 && cfg.black == 10.0 && cfg.skin_low == 35.0 &&
+           cfg.skin_high == 55.0 && cfg.near_clip == 97.0 && cfg.clip == 99.0);
+
+    const char *txt =
+        "# False color thresholds (Rec.709 IRE)\n"
+        "below_black = 1.5\n"
+        "BLACK=8\n"
+        "unknown_key=123\n"
+        "skin_low=60.5\n"
+        "skin_high=72\n"
+        "near_clip=88 # comment\n"
+        "clip=97.25\n";
+    assert(zvp_cal_falsecolor_parse(txt, &cfg) == 0);
+    assert(cfg.below_black == 1.5 && cfg.black == 8.0 && cfg.skin_low == 60.5 &&
+           cfg.skin_high == 72.0 && cfg.near_clip == 88.0 && cfg.clip == 97.25);
+
+    zvp_cal_falsecolor_cfg_t bad = cfg;
+    assert(zvp_cal_falsecolor_parse("skin_low=80\nskin_high=70\n", &bad) == -EINVAL);
+    assert(bad.skin_low == 60.5); /* 解析失败不改动输出 */
+    assert(zvp_cal_falsecolor_parse("clip=120\n", &bad) == -EINVAL);
+    assert(zvp_cal_falsecolor_parse("black=abc\n", &bad) == -EINVAL);
+
+    /* 2. 面板 payload：MatrixA 三行亮度权重 + LUT 色带/灰度映射 */
+    zvp_cal_hw_payload_t linear_base;
+    memset(&linear_base, 0, sizeof(linear_base));
+    linear_base.mtx_a[0] = linear_base.mtx_a[4] = linear_base.mtx_a[8] = ZVP_CAL_MTX_UNIT_Q9;
+    for (uint32_t ch = 0u; ch < 3u; ch++) {
+        for (uint32_t i = 0u; i < ZVP_CAL_LUT_POINTS; i++) {
+            linear_base.lut_ch[ch][i] = (uint16_t)((i == 32u) ? ZVP_CAL_LUT_MAX_VAL : (i * 64u));
+        }
+    }
+    zvp_cal_falsecolor_defaults(&cfg);
+    zvp_cal_hw_payload_t out;
+    zvp_cal_params_t zp;
+    zvp_cal_params_zero(&zp);
+    zvp_cal_build_payload_falsecolor(&linear_base, &zp, true, ZVP_CAL_MON_OFF, &cfg, &out);
+    /* 硬件转置布局：mtx_a[c*3+r] = 权重 w[c]，三行均为 [109, 366, 37]（和=512） */
+    for (uint32_t r = 0u; r < 3u; ++r) {
+        assert(s11(out.mtx_a[0u * 3u + r]) == 109);
+        assert(s11(out.mtx_a[1u * 3u + r]) == 366);
+        assert(s11(out.mtx_a[2u * 3u + r]) == 37);
+    }
+    /* i=0 pure black stays black (letterbox bars), not purple */
+    assert(out.lut_ch[0][0] <= 20u && out.lut_ch[1][0] <= 20u && out.lut_ch[2][0] <= 20u);
+    /* LUT position = (10-bit video code + 64) / 2047: point i is code 64*(i-1), IRE = (64*i - 128) / 8.76 */
+    /* i=3 (code 128, 7.3 IRE ∈ [2,10)) 蓝 */
+    assert(out.lut_ch[0][3] <= 20u && out.lut_ch[1][3] <= 20u && out.lut_ch[2][3] >= 2000u);
+    /* i=5 (code 256, 21.9 IRE ∈ [10,35)) 灰度：监看关闭时灰度即原厂画面 (LUT 点不变) */
+    assert(out.lut_ch[0][5] == out.lut_ch[1][5] && out.lut_ch[1][5] == out.lut_ch[2][5]);
+    assert(out.lut_ch[0][5] >= 290u && out.lut_ch[0][5] <= 350u);
+    /* i=8 (code 448, 43.8 IRE ∈ [35,55)) 绿 */
+    assert(out.lut_ch[0][8] <= 20u && out.lut_ch[1][8] >= 2000u && out.lut_ch[2][8] <= 20u);
+    /* i=14/15 (code 832/896, 87.6/95.0 IRE < 97) stay grey: no warning below video white */
+    assert(out.lut_ch[0][14] == out.lut_ch[1][14] && out.lut_ch[1][14] == out.lut_ch[2][14]);
+    assert(out.lut_ch[0][15] == out.lut_ch[1][15] && out.lut_ch[1][15] == out.lut_ch[2][15]);
+    /* i=16 (code 960, at video white) and the headroom above: 红 */
+    for (uint32_t i = 16u; i < ZVP_CAL_LUT_POINTS; ++i) {
+        assert(out.lut_ch[0][i] >= 2000u && out.lut_ch[1][i] <= 20u && out.lut_ch[2][i] <= 20u);
+    }
+
+    /* 监看还原曲线白点归一化：HLG->709 白点 < 1.0，输入 100% 仍应映射到红带（IRE 100） */
+    zvp_cal_hw_payload_t out_hlg;
+    zvp_cal_build_payload_falsecolor(&linear_base, &zp, true, ZVP_CAL_MON_HLG, &cfg, &out_hlg);
+    assert(out_hlg.lut_ch[0][32] >= 2000u && out_hlg.lut_ch[1][32] <= 20u && out_hlg.lut_ch[2][32] <= 20u);
+
+    /* Bands follow the recorded 10-bit code (camera, 18.12.2026): with the defaults under HLG, code 512
+     * (43 IRE) is green, video white (code 960) is red, a wall at code 291 keeps the grey picture. */
+    zvp_cal_falsecolor_cfg_t rec;
+    zvp_cal_falsecolor_defaults(&rec);
+    zvp_cal_hw_payload_t out_rec;
+    zvp_cal_build_payload_falsecolor(&linear_base, &zp, true, ZVP_CAL_MON_HLG, &rec, &out_rec);
+    static const struct { double code; double r, g, b; } k_rec[] = {
+        { 512.0, 0.0, 1.0, 0.0 },   /* 43 IRE: green */
+        { 960.0, 1.0, 0.0, 0.0 },   /* video white and above: red */
+    };
+    for (uint32_t n = 0u; n < sizeof(k_rec) / sizeof(k_rec[0]); ++n) {
+        double pos = (k_rec[n].code + 64.0) / 2047.0 * 32.0;
+        uint32_t i0 = (uint32_t)pos;
+        double f = pos - (double)i0;
+        double rgb[3];
+        for (uint32_t ch = 0u; ch < 3u; ++ch) {
+            rgb[ch] = ((1.0 - f) * out_rec.lut_ch[ch][i0] + f * out_rec.lut_ch[ch][i0 + 1u]) / 2047.0;
+        }
+        printf("code %.0f -> %.2f %.2f %.2f\n", k_rec[n].code, rgb[0], rgb[1], rgb[2]);
+        assert(fabs(rgb[0] - k_rec[n].r) < 0.05 && fabs(rgb[1] - k_rec[n].g) < 0.05 && fabs(rgb[2] - k_rec[n].b) < 0.05);
+    }
+    assert(out_rec.lut_ch[0][5] == out_rec.lut_ch[1][5] && out_rec.lut_ch[0][6] == out_rec.lut_ch[2][6]); /* wall 291, idx 5.55 */
+    /* Monitor curve on the same scale: HLG video black stays at the factory black point, video white
+     * (point 16 and the headroom above) reaches the curve's white, not half of it. */
+    zvp_cal_hw_payload_t out_mon;
+    zvp_cal_build_payload_ex(&linear_base, &zp, false, ZVP_CAL_MON_HLG, &out_mon);
+    assert(out_mon.lut_ch[1][2] == 128u);
+    assert(out_mon.lut_ch[1][16] == out_mon.lut_ch[1][32] && out_mon.lut_ch[1][16] > 780u && out_mon.lut_ch[1][16] <= 1004u);
+    assert(out_mon.lut_ch[1][9] > out_mon.lut_ch[1][5] && out_mon.lut_ch[1][15] > out_mon.lut_ch[1][9]);
+
+    /* 3. 集成：SD 配置加载、开关、持久化与还原 */
+    init_mock_factory_slot0();
+    g_mock_cal_cfg_exists = false;
+    g_mock_cal_cfg_len = 0u;
+    g_mock_cal_dirty_flag = 0u;
+    g_mock_fc_sd_text = "skin_low=60\nskin_high=72\n";
+    zvp_color_cal_platform_ops_t ops = {
+        .phys_read         = mock_cal_phys_read,
+        .phys_write        = mock_cal_phys_write,
+        .read_file         = mock_cal_read_file,
+        .atomic_write_file = mock_cal_write_file,
+        .remove_file       = mock_cal_remove_file,
+        .read_sd_file      = mock_cal_read_sd_file,
+    };
+    zvp_color_cal_ctx_t ctx;
+    zvp_color_cal_init(&ctx, &ops);
+    assert(zvp_color_cal_boot_activate(&ctx) == 0);
+    assert(ctx.fc_cfg.skin_low == 60.0 && ctx.fc_cfg.skin_high == 72.0);
+    assert(!ctx.false_color && ctx.monitor_lut == ZVP_CAL_MON_OFF);
+
+    assert(zvp_color_cal_set_monitor_lut(&ctx, ZVP_CAL_MON_HLG, false, 1000u) == 0);
+    assert(zvp_color_cal_set_false_color(&ctx, true, true, 1100u) == 0);
+    assert(ctx.false_color && ctx.monitor_lut == ZVP_CAL_MON_HLG);
+    uint16_t cur_mtx[9];
+    memcpy(cur_mtx, g_mock_cal_slot0_mtxa, sizeof(cur_mtx));
+    assert(s11(cur_mtx[0]) == 109 && s11(cur_mtx[3]) == 366 && s11(cur_mtx[6]) == 37);
+    /* 关闭伪色后恢复为 HLG 监看还原 payload（矩阵不再是纯亮度权重） */
+    assert(zvp_color_cal_set_false_color(&ctx, false, true, 1200u) == 0);
+    memcpy(cur_mtx, g_mock_cal_slot0_mtxa, sizeof(cur_mtx));
+    assert(!(s11(cur_mtx[0]) == 109 && s11(cur_mtx[3]) == 366 && s11(cur_mtx[6]) == 37));
+
+    /* 再开启并持久化，重建 ctx（模拟重启后硬件恢复出厂槽位）验证 cal.cfg 恢复伪色开关 */
+    assert(zvp_color_cal_set_false_color(&ctx, true, true, 1300u) == 0);
+    assert(g_mock_cal_cfg_exists);
+    init_mock_factory_slot0();
+    zvp_color_cal_ctx_t ctx2;
+    zvp_color_cal_init(&ctx2, &ops);
+    assert(zvp_color_cal_boot_activate(&ctx2) == 0);
+    assert(ctx2.false_color && ctx2.monitor_lut == ZVP_CAL_MON_HLG);
+    assert(zvp_color_cal_shutdown_reset(&ctx2, false) == 0);
+    assert(!ctx2.false_color);
+    g_mock_fc_sd_text = NULL;
+}
+#endif /* ZVP_FEAT_COLOR_CAL */
+
+
+#if ZVP_FEAT_SAFETY_SHUTTER
+typedef struct {
+    uint8_t  oril_hdr[256];
+    uint8_t  still_win[8];  /* 0x03BC9570..0x03BC9577 (cover unaligned 0x03BC9572..0x03BC9575) */
+    uint8_t  ae_en_win[4];  /* 0x04528D04..0x04528D07 (+2 = 0x04528D06 mode_en) */
+    uint8_t  ae_val_win[4]; /* 0x04528D14..0x04528D17 (+3 = 0x04528D17 mode_val) */
+    uint8_t  ae_den_win[4]; /* 0x04469B30..0x04469B33 (still_denom) */
+    uint8_t  ae_num_win[4]; /* 0x044C6CC8..0x044C6CCB (+2 = 0x044C6CCA still_numer) */
+    uint8_t  ae_out_win[8]; /* 0x041ED1AC..0x041ED1B3 (t_us + raw_tv) */
+    uint8_t  shm_buf[32];
+    uint8_t  still_stat_buf[32];
+    uint8_t  code_buf[512];
+    uint32_t write_calls;
+    uint32_t fail_write_pa; /* 非 0 时命中该对齐地址或所属字写失败，用于测试中途回滚 */
+    uint32_t shm_write_addrs[32];
+    uint32_t shm_write_vals[32];
+    size_t   shm_write_cnt;
+    uint32_t log_calls;
+    char     last_log[160];
+    uint32_t focal_x10;
+    bool     has_elec;
+} mock_safety_hw_t;
+
+static mock_safety_hw_t g_mock_safety;
+
+static void mock_safety_reset(void)
+{
+    memset(&g_mock_safety, 0, sizeof(g_mock_safety));
+    uint32_t m0 = ZVP_SAFETY_ORIL_MAGIC_0;
+    uint32_t m1 = ZVP_SAFETY_ORIL_MAGIC_1;
+    uint32_t ver = ZVP_SAFETY_ORIL_VERSION;
+    uint32_t dva = ZVP_SAFETY_ORIL_DATA_VA;
+    uint32_t dsz = ZVP_SAFETY_ORIL_DATA_SZ;
+    memcpy(g_mock_safety.oril_hdr + 0x00, &m0, 4u);
+    memcpy(g_mock_safety.oril_hdr + 0x04, &m1, 4u);
+    memcpy(g_mock_safety.oril_hdr + 0x08, &ver, 4u);
+    memcpy(g_mock_safety.oril_hdr + 0xB8, &dva, 4u);
+    memcpy(g_mock_safety.oril_hdr + 0xBC, &dsz, 4u);
+
+    g_mock_safety.still_win[0] = 0xAAu;
+    g_mock_safety.still_win[1] = 0xBBu;
+    g_mock_safety.still_win[2] = 0x0Au;
+    g_mock_safety.still_win[3] = 0xF0u;
+    g_mock_safety.still_win[4] = 0x33u;
+    g_mock_safety.still_win[5] = 0xFDu;
+    g_mock_safety.still_win[6] = 0xCCu;
+    g_mock_safety.still_win[7] = 0xDDu;
+
+    /* 预置邻近哨兵字节 0x5A，并故意填入脏 AE DRAM 覆写值 (1/999)，验证开启/OFF/shutdown 均被强制清零 */
+    memset(g_mock_safety.ae_en_win, 0x5Au, sizeof(g_mock_safety.ae_en_win));
+    memset(g_mock_safety.ae_val_win, 0x5Au, sizeof(g_mock_safety.ae_val_win));
+    memset(g_mock_safety.ae_num_win, 0x5Au, sizeof(g_mock_safety.ae_num_win));
+    uint32_t dirty_den = 999u;
+    uint16_t dirty_num = 2u;
+    memcpy(g_mock_safety.ae_den_win, &dirty_den, sizeof(dirty_den));
+    g_mock_safety.ae_en_win[2] = 1u;
+    g_mock_safety.ae_val_win[3] = 1u;
+    memcpy(g_mock_safety.ae_num_win + 2u, &dirty_num, sizeof(dirty_num));
+
+    g_mock_safety.focal_x10 = 160u;
+    g_mock_safety.has_elec = true;
+}
+
+static uint8_t *mock_safety_ptr(uint32_t pa, size_t len)
+{
+    if (pa >= ZVP_SAFETY_AVCAM_PA_BASE &&
+        (pa + len) <= (ZVP_SAFETY_AVCAM_PA_BASE + sizeof(g_mock_safety.oril_hdr))) {
+        return g_mock_safety.oril_hdr + (pa - ZVP_SAFETY_AVCAM_PA_BASE);
+    }
+    if (pa >= 0x03BC9570u && (pa + len) <= 0x03BC9578u) {
+        return g_mock_safety.still_win + (pa - 0x03BC9570u);
+    }
+    if (pa >= 0x04528D04u && (pa + len) <= 0x04528D08u) {
+        return g_mock_safety.ae_en_win + (pa - 0x04528D04u);
+    }
+    if (pa >= 0x04528D14u && (pa + len) <= 0x04528D18u) {
+        return g_mock_safety.ae_val_win + (pa - 0x04528D14u);
+    }
+    if (pa >= 0x04469B30u && (pa + len) <= 0x04469B34u) {
+        return g_mock_safety.ae_den_win + (pa - 0x04469B30u);
+    }
+    if (pa >= 0x044C6CC8u && (pa + len) <= 0x044C6CCCu) {
+        return g_mock_safety.ae_num_win + (pa - 0x044C6CC8u);
+    }
+    if (pa >= ZVP_SAFETY_AE_OUT_STAT_PA &&
+        (pa + len) <= (ZVP_SAFETY_AE_OUT_STAT_PA + sizeof(g_mock_safety.ae_out_win))) {
+        return g_mock_safety.ae_out_win + (pa - ZVP_SAFETY_AE_OUT_STAT_PA);
+    }
+    if (pa >= ZVP_SAFETY_SHM_PA && (pa + len) <= (ZVP_SAFETY_SHM_PA + sizeof(g_mock_safety.shm_buf))) {
+        return g_mock_safety.shm_buf + (pa - ZVP_SAFETY_SHM_PA);
+    }
+    if (pa >= ZVP_SAFETY_STILL_STAT_PA &&
+        (pa + len) <= (ZVP_SAFETY_STILL_STAT_PA + sizeof(g_mock_safety.still_stat_buf))) {
+        return g_mock_safety.still_stat_buf + (pa - ZVP_SAFETY_STILL_STAT_PA);
+    }
+    if (pa >= ZVP_SAFETY_CODE_PA && (pa + len) <= (ZVP_SAFETY_CODE_PA + sizeof(g_mock_safety.code_buf))) {
+        return g_mock_safety.code_buf + (pa - ZVP_SAFETY_CODE_PA);
+    }
+    return NULL;
+}
+
+static int mock_safety_phys_read(uint32_t pa, void *out_buf, size_t len)
+{
+    uint8_t *p = mock_safety_ptr(pa, len);
+    if (!p || !out_buf) return -1;
+    memcpy(out_buf, p, len);
+    return 0;
+}
+
+static int mock_safety_phys_write(uint32_t pa, const void *buf, size_t len)
+{
+    assert((pa & 3u) == 0u);
+    assert((len & 3u) == 0u);
+    if (g_mock_safety.fail_write_pa != 0u &&
+        (g_mock_safety.fail_write_pa & ~3u) == pa) {
+        return -1;
+    }
+    uint8_t *p = mock_safety_ptr(pa, len);
+    if (!p || !buf) return -1;
+    g_mock_safety.write_calls++;
+    if (pa >= ZVP_SAFETY_SHM_PA && pa < (ZVP_SAFETY_SHM_PA + sizeof(g_mock_safety.shm_buf)) && len == 4u) {
+        if (g_mock_safety.shm_write_cnt < 32u) {
+            uint32_t val = 0u;
+            memcpy(&val, buf, 4u);
+            g_mock_safety.shm_write_addrs[g_mock_safety.shm_write_cnt] = pa;
+            g_mock_safety.shm_write_vals[g_mock_safety.shm_write_cnt]  = val;
+            g_mock_safety.shm_write_cnt++;
+        }
+    }
+    memcpy(p, buf, len);
+    return 0;
+}
+
+static void mock_safety_log(const char *msg)
+{
+    if (!msg) return;
+    g_mock_safety.log_calls++;
+    snprintf(g_mock_safety.last_log, sizeof(g_mock_safety.last_log), "%s", msg);
+}
+
+static int mock_safety_read_lens(uint32_t *out_focal_x10, bool *out_has_electronic)
+{
+    if (!out_focal_x10 || !out_has_electronic) return -1;
+    *out_focal_x10 = g_mock_safety.focal_x10;
+    *out_has_electronic = g_mock_safety.has_elec;
+    return 0;
+}
+
+static void test_safety_shutter_logic(void)
+{
+    /* 1. APEX Tv 验证：与 av-cam 0x63B94564 (1s == 0x1000) 精确对齐 */
+    assert(zvp_safety_frac_to_tv(1u, 1u) == 0x1000u);
+    assert(zvp_safety_frac_to_tv(1u, 60u) == 0x15E8u);
+    assert(zvp_safety_frac_to_tv(1u, 125u) == 0x16F7u);
+    assert(zvp_safety_frac_to_tv(1u, 250u) == 0x17F7u);
+    assert(zvp_safety_frac_to_tv(1u, 4000u) == 0x1BF7u);
+
+    mock_safety_reset();
+    /* 预置遥测脏数据，验证首次装 Stub 前会被清零 */
+    memset(g_mock_safety.still_stat_buf, 0xAAu, sizeof(g_mock_safety.still_stat_buf));
+    zvp_safety_platform_ops_t ops = {
+        .phys_read = mock_safety_phys_read,
+        .phys_write = mock_safety_phys_write,
+        .read_lens_focal = mock_safety_read_lens,
+        .log_msg = mock_safety_log
+    };
+    zvp_safety_shutter_ctx_t ctx;
+    zvp_safety_init(&ctx, &ops);
+    /* 自引用重初始化回归：传入 &ctx.ops 不得将 ops 清空 */
+    zvp_safety_init(&ctx, &ctx.ops);
+    assert(ctx.ops.phys_read == mock_safety_phys_read);
+    assert(ctx.ops.phys_write == mock_safety_phys_write);
+    assert(ctx.ops.read_lens_focal == mock_safety_read_lens);
+    assert(ctx.ops.log_msg == mock_safety_log);
+
+    /* 2. ORIL v4 头校验失败时严禁写入任何字节 */
+    g_mock_safety.oril_hdr[0x04] ^= 0x01u;
+    ctx.preset = ZVP_SAFETY_PRESET_AUTO_LENS;
+    assert(zvp_safety_apply(&ctx) < 0);
+    assert(g_mock_safety.write_calls == 0u);
+    mock_safety_reset();
+    g_mock_safety.oril_hdr[0xB8] ^= 0x10u;
+    assert(zvp_safety_apply(&ctx) < 0);
+    assert(g_mock_safety.write_calls == 0u);
+    mock_safety_reset();
+
+    /* 3. Still BL 原始字节不匹配时严禁写入 */
+    g_mock_safety.still_win[2] = 0x12u;
+    assert(zvp_safety_apply(&ctx) < 0);
+    assert(g_mock_safety.write_calls == 0u);
+    mock_safety_reset();
+
+    /* 3b. Still BL 写入失败时：Still 保持原厂且 SHM flags 归零 */
+    g_mock_safety.fail_write_pa = ZVP_SAFETY_SITE_STILL_BL_PA & ~3u;
+    assert(zvp_safety_apply(&ctx) < 0);
+    assert(!ctx.hooks_installed);
+    assert(ctx.active_flags == 0u);
+    assert(g_mock_safety.ae_en_win[2] == 0u);
+    assert(g_mock_safety.still_win[2] == 0x0Au && g_mock_safety.still_win[3] == 0xF0u &&
+           g_mock_safety.still_win[4] == 0x33u && g_mock_safety.still_win[5] == 0xFDu);
+    mock_safety_reset();
+    zvp_safety_init(&ctx, &ops);
+
+    /* 4. 焦距联动计算：35.0mm 电子镜头 * 1.5x = 1/53s；无触点手动 50mm * 1.5x * 2.0x = 1/150s */
+    g_mock_safety.focal_x10 = 350u;
+    ctx.preset = ZVP_SAFETY_PRESET_AUTO_LENS;
+    ctx.crop_15x = true;
+    ctx.mult_idx = 2u; /* 1.0x */
+    g_mock_safety.shm_write_cnt = 0u;
+    assert(zvp_safety_apply(&ctx) == 0);
+    assert(ctx.hooks_installed);
+    assert(ctx.eff_still_numer == 1u && ctx.eff_still_denom == 53u);
+    assert(strcmp(ctx.status_msg, "S:1/53s") == 0);
+    /* 验证 SHM 启用写序：先写全部 7 个数据/magic 字，最后一笔才写 flags (+0x04) */
+    assert(g_mock_safety.shm_write_cnt == 8u);
+    assert(g_mock_safety.shm_write_addrs[7] == ZVP_SAFETY_SHM_PA + 4u);
+    assert(g_mock_safety.shm_write_vals[7] == ZVP_SAFETY_FLAG_STILL_ACT);
+    /* 验证首次装 Stub 前遥测行已被清零，且 128B Still Stub 全部落盘 */
+    for (size_t i = 0u; i < 32u; i++) {
+        assert(g_mock_safety.still_stat_buf[i] == 0u);
+    }
+    /* 验证 Still Stub (+0x000) 第 2 条指令 mov r4, r1 (0x0C 0x46)、[EC_ctx+0x2e0] 门控指令与末尾 magic 字 */
+    assert(sizeof(zvp_safety_shm_t) == 32u && sizeof(zvp_safety_still_stat_t) == 32u);
+    assert(g_mock_safety.code_buf[0x002u] == 0x0Cu && g_mock_safety.code_buf[0x003u] == 0x46u);
+    assert(g_mock_safety.code_buf[0x016u] == 0xD4u && g_mock_safety.code_buf[0x017u] == 0xF8u &&
+           g_mock_safety.code_buf[0x018u] == 0xE0u && g_mock_safety.code_buf[0x019u] == 0x32u); /* ldr.w r3, [r4, #0x2e0] */
+    assert(g_mock_safety.code_buf[0x026u] == 0x10u && g_mock_safety.code_buf[0x027u] == 0xD9u); /* bls skip_override */
+    assert(g_mock_safety.code_buf[124u] == 0x53u && g_mock_safety.code_buf[125u] == 0x53u &&
+           g_mock_safety.code_buf[126u] == 0x56u && g_mock_safety.code_buf[127u] == 0x5Au);
+    assert(g_mock_safety.code_buf[128u] == 0u);
+    /* 验证非对齐 PA 0x03BC9572 的 4B RMW 未破坏相邻字节 */
+    assert(g_mock_safety.still_win[0] == 0xAAu && g_mock_safety.still_win[1] == 0xBBu);
+    assert(g_mock_safety.still_win[6] == 0xCCu && g_mock_safety.still_win[7] == 0xDDu);
+    assert(g_mock_safety.still_win[2] == 0x61u && g_mock_safety.still_win[3] == 0xF3u);
+    /* 验证全局 AE DRAM 覆盖保持被强制清零 (mode_en=0, denom=0, numer=0)，且不破坏相邻哨兵字节 */
+    assert(g_mock_safety.ae_en_win[0] == 0x5Au && g_mock_safety.ae_en_win[1] == 0x5Au &&
+           g_mock_safety.ae_en_win[2] == 0u && g_mock_safety.ae_en_win[3] == 0x5Au);
+    assert(g_mock_safety.ae_val_win[0] == 0x5Au && g_mock_safety.ae_val_win[2] == 0x5Au &&
+           g_mock_safety.ae_val_win[3] == 0u);
+    uint32_t ae_den = 0u;
+    uint16_t ae_num = 0u;
+    memcpy(&ae_den, g_mock_safety.ae_den_win, sizeof(ae_den));
+    memcpy(&ae_num, g_mock_safety.ae_num_win + 2u, sizeof(ae_num));
+    assert(ae_den == 0u && ae_num == 0u);
+    assert(g_mock_safety.ae_num_win[0] == 0x5Au && g_mock_safety.ae_num_win[1] == 0x5Au);
+
+    /* 拔除镜头触点 -> 自动切回手动焦距 (50mm) * 1.5x * 2.0x = 150 */
+    assert(zvp_safety_mult_count() == 5u);
+    assert(zvp_safety_mult_x100_at(0u) == 25u && zvp_safety_mult_x100_at(2u) == 100u);
+    g_mock_safety.has_elec = false;
+    g_mock_safety.focal_x10 = 0u;
+    ctx.mult_idx = 3u; /* 较快 2.0x */
+    assert(zvp_safety_poll_lens(&ctx));
+    assert(ctx.eff_still_denom == 150u);
+    assert(!zvp_safety_poll_lens(&ctx));
+    ctx.mult_idx = 0u; /* 最慢 0.25x: 50 * 1.5 * 0.25 = 18.75 -> ceil = 19 */
+    assert(zvp_safety_apply(&ctx) == 0);
+    assert(ctx.eff_still_denom == 19u);
+    ctx.mult_idx = 2u; /* 恢复标准 1.0x */
+
+    /* 5. 预设循环到 1/4000s 与完整安全卸载 */
+    ctx.action_speed_idx = (uint8_t)(zvp_safety_speed_count() - 1u); /* 1/4000 */
+    assert(zvp_safety_cycle_preset(&ctx) == 0); /* -> STEADY */
+    assert(ctx.preset == ZVP_SAFETY_PRESET_STEADY);
+    assert(zvp_safety_cycle_preset(&ctx) == 0); /* -> ACTION */
+    assert(ctx.preset == ZVP_SAFETY_PRESET_ACTION);
+    assert(ctx.eff_still_denom == 4000u);
+    assert(strcmp(ctx.status_msg, "S:1/4000s") == 0);
+
+    /* 5b. mock 遥测读取：CPU1 更新 still 遥测行 -> 仅首次 hits>0 / 0->非0 / 字段或 active_flags 变化时打日志 */
+    {
+        /* 初始全 0 不应重复打无意义 hits=0 日志 */
+        uint32_t logs_zero = g_mock_safety.log_calls;
+        (void)zvp_safety_poll_lens(&ctx);
+        assert(g_mock_safety.log_calls == logs_zero);
+
+        zvp_safety_still_stat_t sstat;
+        memset(&sstat, 0, sizeof(sstat));
+        sstat.still_hits   = 7u;
+        sstat.last_orig_tv = 0x1600u;
+        sstat.last_out_tv  = 0x1C00u;
+        sstat.last_r0      = 2u;
+        sstat.last_r1      = 2u; /* ZV-E10 P/A 拍照态 SET_SHUT_DRIVE_MODE 常为 2，不再阻断覆写 */
+        sstat.last_mode    = 0u; /* EC_ctx+0x2e0 = 0 (拍照) */
+        memcpy(g_mock_safety.still_stat_buf, &sstat, sizeof(sstat));
+
+        uint32_t logs_before = g_mock_safety.log_calls;
+        (void)zvp_safety_poll_lens(&ctx);
+        assert(ctx.still_stat_seen && ctx.last_still_hits == 7u &&
+               ctx.last_still_r0 == 2u && ctx.last_still_r1 == 2u && ctx.last_still_mode == 0u &&
+               ctx.last_still_orig_tv == 0x1600u && ctx.last_still_out_tv == 0x1C00u);
+        assert(g_mock_safety.log_calls == logs_before + 1u);
+
+        /* 仅 hits 递增，其余字段和 flags 不变 -> 绝对不写日志（修复每 250ms 刷盘） */
+        sstat.still_hits = 25u;
+        memcpy(g_mock_safety.still_stat_buf, &sstat, sizeof(sstat));
+        (void)zvp_safety_poll_lens(&ctx);
+        assert(ctx.last_still_hits == 25u);
+        assert(g_mock_safety.log_calls == logs_before + 1u);
+
+        /* mode 切换为 1 (视频模式下原厂透传) -> 字段变化，输出 1 条 still 日志 */
+        sstat.still_hits   = 30u;
+        sstat.last_mode    = 1u;
+        sstat.last_out_tv  = 0x1600u;
+        memcpy(g_mock_safety.still_stat_buf, &sstat, sizeof(sstat));
+        (void)zvp_safety_poll_lens(&ctx);
+        assert(ctx.last_still_mode == 1u && ctx.last_still_out_tv == 0x1600u);
+        assert(g_mock_safety.log_calls == logs_before + 2u);
+
+        /* hits 先清 0 再变非 0（0->非0）应再次输出日志 */
+        sstat.still_hits = 0u;
+        memcpy(g_mock_safety.still_stat_buf, &sstat, sizeof(sstat));
+        (void)zvp_safety_poll_lens(&ctx);
+        assert(ctx.last_still_hits == 0u);
+        assert(g_mock_safety.log_calls == logs_before + 2u);
+        sstat.still_hits = 1u;
+        memcpy(g_mock_safety.still_stat_buf, &sstat, sizeof(sstat));
+        (void)zvp_safety_poll_lens(&ctx);
+        assert(ctx.last_still_hits == 1u);
+        assert(g_mock_safety.log_calls == logs_before + 3u);
+    }
+
+    /* 5c. 正常切为 OFF：清 flags 与 DRAM 覆盖（写序先清 flags 再清其他字段），但保留 Still BL 持久驻留 */
+    ctx.preset = ZVP_SAFETY_PRESET_OFF;
+    g_mock_safety.shm_write_cnt = 0u;
+    assert(zvp_safety_apply(&ctx) == 0);
+    assert(ctx.hooks_installed); /* 正常 OFF 绝不卸载 BL */
+    assert(ctx.active_flags == 0u);
+    assert(g_mock_safety.still_win[2] == 0x61u && g_mock_safety.still_win[3] == 0xF3u);
+    assert(g_mock_safety.shm_write_cnt == 8u);
+    assert(g_mock_safety.shm_write_addrs[0] == ZVP_SAFETY_SHM_PA + 4u &&
+           g_mock_safety.shm_write_vals[0] == 0u);
+    for (size_t i = 0u; i < 32u; i++) {
+        assert(g_mock_safety.shm_buf[i] == 0u);
+    }
+    assert(g_mock_safety.ae_en_win[2] == 0u);
+
+    /* 5d. 仅 zvp_safety_shutdown() 时才真正卸载 Still BL 还原原厂字节 */
+    assert(zvp_safety_shutdown(&ctx) == 0);
+    assert(!ctx.hooks_installed);
+    assert(g_mock_safety.ae_en_win[2] == 0u);
+    assert(g_mock_safety.ae_en_win[0] == 0x5Au && g_mock_safety.ae_en_win[3] == 0x5Au);
+    memcpy(&ae_den, g_mock_safety.ae_den_win, sizeof(ae_den));
+    memcpy(&ae_num, g_mock_safety.ae_num_win + 2u, sizeof(ae_num));
+    assert(ae_den == 0u && ae_num == 0u);
+    assert(g_mock_safety.still_win[2] == 0x0Au && g_mock_safety.still_win[3] == 0xF0u &&
+           g_mock_safety.still_win[4] == 0x33u && g_mock_safety.still_win[5] == 0xFDu);
+
+    /* 6. 快捷键 (DEL短按 / DEL长按 / FN双击) 与 变焦拨杆映射状态机 */
+    zvp_input_state_t ist;
+    zvp_input_init(&ist, ZVP_KEY_C1_DEFAULT);
+
+    /* DEL 短按：拍摄态触发，回放态放行 */
+    zvp_input_set_safety_hotkey(&ist, (uint8_t)ZVP_SAFETY_HK_DEL_SHORT);
+    assert(zvp_input_process_key(&ist, ZVP_KEY_DELETE, true, 100u) ==
+           (ZVP_ACT_CYCLE_SAFETY_SHUTTER | ZVP_ACT_CONSUME_SYS));
+    assert(zvp_input_process_key(&ist, ZVP_KEY_DELETE, false, 150u) == ZVP_ACT_CONSUME_SYS);
+    ist.playback_active = true;
+    assert(zvp_input_process_key(&ist, ZVP_KEY_DELETE, true, 200u) == ZVP_ACT_NONE);
+    assert(zvp_input_process_key(&ist, ZVP_KEY_DELETE, false, 240u) == ZVP_ACT_NONE);
+    ist.playback_active = false;
+
+    /* DEL 长按：短按回放给系统，长按 >=500ms tick 触发切换 */
+    zvp_input_set_safety_hotkey(&ist, (uint8_t)ZVP_SAFETY_HK_DEL_LONG);
+    assert(zvp_input_process_key(&ist, ZVP_KEY_DELETE, true, 1000u) ==
+           (ZVP_ACT_DEFER_DEL | ZVP_ACT_CONSUME_SYS));
+    assert(zvp_input_process_key(&ist, ZVP_KEY_DELETE, false, 1180u) == ZVP_ACT_REPLAY_DEL);
+    assert(zvp_input_process_key(&ist, ZVP_KEY_DELETE, true, 2000u) ==
+           (ZVP_ACT_DEFER_DEL | ZVP_ACT_CONSUME_SYS));
+    assert(zvp_input_tick(&ist, 2550u) == (ZVP_ACT_CYCLE_SAFETY_SHUTTER | ZVP_ACT_CONSUME_SYS));
+    assert(zvp_input_process_key(&ist, ZVP_KEY_DELETE, false, 2700u) == ZVP_ACT_CONSUME_SYS);
+
+    /* FN 双击：单按只回放，450ms 内第二次短按回放关原厂菜单并切换预设 */
+    zvp_input_set_safety_hotkey(&ist, (uint8_t)ZVP_SAFETY_HK_FN_DBL);
+    assert(zvp_input_process_key(&ist, ZVP_KEY_FN, true, 3000u) ==
+           (ZVP_ACT_DEFER_FN | ZVP_ACT_CONSUME_SYS));
+    assert(zvp_input_process_key(&ist, ZVP_KEY_FN, false, 3080u) == ZVP_ACT_REPLAY_FN);
+    assert(zvp_input_process_key(&ist, ZVP_KEY_FN, true, 3200u) ==
+           (ZVP_ACT_DEFER_FN | ZVP_ACT_CONSUME_SYS));
+    assert(zvp_input_process_key(&ist, ZVP_KEY_FN, false, 3260u) ==
+           (ZVP_ACT_REPLAY_FN | ZVP_ACT_CYCLE_SAFETY_SHUTTER));
+
+    /* 变焦拨杆 W 设为安全快门切换：按下不转发虚拟键码 */
+    zvp_input_set_zoom_map(&ist, ZVP_ZOOM_FUNC_SAFETY_SHUTTER, ZVP_ZOOM_FUNC_STOCK);
+    assert(zvp_zoom_func_target_keycode(&ist, true) == 0u);
+    assert(zvp_input_process_key(&ist, ZVP_KEY_ZOOM_W, true, 4000u) ==
+           (ZVP_ACT_CYCLE_SAFETY_SHUTTER | ZVP_ACT_CONSUME_SYS));
+    assert(zvp_input_process_key(&ist, ZVP_KEY_ZOOM_W, false, 4100u) == ZVP_ACT_CONSUME_SYS);
+}
+#endif /* ZVP_FEAT_SAFETY_SHUTTER */
+
+#if ZVP_FEAT_FOCUS_BRACKET
+/* ----------------------------------------------------------------------------
+ * 对焦包围 (Focus Bracketing) 状态机确定性单元测试
+ * -------------------------------------------------------------------------- */
+typedef struct mock_fb_hw {
+    zvp_fb_lens_info_t lens;
+    int32_t  focus_mode_set_calls;
+    int32_t  last_focus_mode_set;
+    int32_t  next_set_mode_rc;
+    int32_t  step_start_calls;
+    int32_t  step_stop_calls;
+    zvp_fb_dir_t last_step_dir;
+    uint8_t  last_step_size;
+    bool     next_step_needs_stop;
+    bool     next_step_limit;
+    int32_t  next_step_rc;
+    uint32_t s1_press_cnt;
+    uint32_t s2_press_cnt;
+    uint32_t rel_cnt;
+    bool     keys_currently_held;
+    bool     drive_running;
+    bool     no_move;          /* 模拟相机受理了驱动但马达没动（指令被丢/顶到限位） */
+    uint32_t write_seq;
+    uint32_t exp_seq;
+} mock_fb_hw_t;
+
+static mock_fb_hw_t g_mock_fb;
+
+static int mock_fb_read_lens(zvp_fb_lens_info_t *out_info)
+{
+    *out_info = g_mock_fb.lens;
+    return 0;
+}
+
+static int mock_fb_set_mode(int32_t mode)
+{
+    g_mock_fb.focus_mode_set_calls++;
+    g_mock_fb.last_focus_mode_set = mode;
+    if (g_mock_fb.next_set_mode_rc != 0) {
+        return g_mock_fb.next_set_mode_rc;
+    }
+    g_mock_fb.lens.focus_mode = mode;
+    return 0;
+}
+
+static int mock_fb_step_start(zvp_fb_focus_method_t method, zvp_fb_dir_t dir, uint8_t step_size,
+                              bool *out_needs_stop, bool *out_limit, uint32_t *out_diag)
+{
+    (void)method;
+    g_mock_fb.step_start_calls++;
+    g_mock_fb.last_step_dir = dir;
+    g_mock_fb.last_step_size = step_size;
+    if (out_diag) *out_diag = 0x1234u;
+    if (out_limit) *out_limit = g_mock_fb.next_step_limit;
+    if (g_mock_fb.next_step_limit) {
+        if (out_needs_stop) *out_needs_stop = false;
+        return 0;
+    }
+    if (g_mock_fb.next_step_rc != 0) {
+        return g_mock_fb.next_step_rc;
+    }
+    if (out_needs_stop) *out_needs_stop = g_mock_fb.next_step_needs_stop;
+    if (g_mock_fb.next_step_needs_stop) {
+        g_mock_fb.drive_running = true;
+    }
+    if (g_mock_fb.no_move) {
+        return 0;   /* 受理但不移动 */
+    }
+    g_mock_fb.lens.focus_dist += (dir == ZVP_FB_DIR_NEAR_TO_FAR) ? (int32_t)step_size * 10 : -(int32_t)step_size * 10;
+    return 0;
+}
+
+static int mock_fb_step_stop(zvp_fb_dir_t dir)
+{
+    (void)dir;
+    g_mock_fb.step_stop_calls++;
+    g_mock_fb.drive_running = false;
+    return 0;
+}
+
+static int mock_fb_shutter(zvp_fb_shutter_mode_t mode, bool s1, bool s2, bool rel)
+{
+    (void)mode;
+    if (rel) {
+        g_mock_fb.rel_cnt++;
+        g_mock_fb.keys_currently_held = false;
+        return 0;
+    }
+    if (s2) {
+        g_mock_fb.s2_press_cnt++;
+        g_mock_fb.keys_currently_held = true;
+        return 0;
+    }
+    if (s1) {
+        g_mock_fb.s1_press_cnt++;
+        g_mock_fb.keys_currently_held = true;
+    }
+    return 0;
+}
+
+static uint32_t mock_fb_write_seq(void) { return g_mock_fb.write_seq; }
+static uint32_t mock_fb_exp_seq(void)   { return g_mock_fb.exp_seq; }
+
+static void test_focus_bracketing_logic(void)
+{
+    zvp_fb_platform_ops_t ops;
+    memset(&ops, 0, sizeof(ops));
+    ops.read_lens_info      = mock_fb_read_lens;
+    ops.set_focus_mode      = mock_fb_set_mode;
+    ops.step_focus_start    = mock_fb_step_start;
+    ops.step_focus_stop     = mock_fb_step_stop;
+    ops.trigger_shutter     = mock_fb_shutter;
+    ops.get_write_still_seq = mock_fb_write_seq;
+    ops.get_exposure_seq    = mock_fb_exp_seq;
+
+    zvp_fb_ctx_t ctx;
+    zvp_fb_init(&ctx, &ops);
+    assert(ctx.initialized);
+    assert(ctx.state == ZVP_FB_STATE_IDLE);
+    assert(!zvp_fb_is_running(&ctx));
+    /* 自引用重初始化回归：传入 &ctx.ops 不得将 ops 清空 */
+    zvp_fb_init(&ctx, &ctx.ops);
+    assert(ctx.ops.read_lens_info == mock_fb_read_lens);
+    assert(ctx.ops.set_focus_mode == mock_fb_set_mode);
+    assert(ctx.ops.step_focus_start == mock_fb_step_start);
+    assert(ctx.ops.step_focus_stop == mock_fb_step_stop);
+    assert(ctx.ops.trigger_shutter == mock_fb_shutter);
+    assert(ctx.ops.get_write_still_seq == mock_fb_write_seq);
+    assert(ctx.ops.get_exposure_seq == mock_fb_exp_seq);
+
+    /* 1. 配置边界限幅验证 */
+    zvp_fb_config_t cfg;
+    zvp_fb_default_config(&cfg);
+    cfg.shot_count = 1u;
+    cfg.step_size  = 99u;
+    cfg.settle_ms  = 5000u;
+    zvp_fb_set_config(&ctx, &cfg);
+    assert(ctx.cfg.shot_count == ZVP_FB_SHOTS_MIN);
+    assert(ctx.cfg.step_size == ZVP_FB_STEP_MAX);
+    assert(ctx.cfg.settle_ms == ZVP_FB_SETTLE_MAX_MS);
+
+    /* 2. 前置校验：无电子触点镜头 / 回放态拦截 */
+    memset(&g_mock_fb, 0, sizeof(g_mock_fb));
+    assert(zvp_fb_start(&ctx, 100u) == 0);
+    zvp_fb_tick(&ctx, 100u);
+    assert(ctx.state == ZVP_FB_STATE_ERROR && ctx.last_err == ZVP_FB_ERR_NO_ELECTRONIC_LENS);
+
+    zvp_fb_ack_finished(&ctx);
+    assert(ctx.state == ZVP_FB_STATE_IDLE);
+    g_mock_fb.lens.has_electronic_lens = true;
+    g_mock_fb.lens.in_playback = true;
+    assert(zvp_fb_start(&ctx, 200u) == 0);
+    zvp_fb_tick(&ctx, 200u);
+    assert(ctx.state == ZVP_FB_STATE_ERROR && ctx.last_err == ZVP_FB_ERR_IN_PLAYBACK);
+
+    /* 3. 完整 3 张拍摄闭环（AF(2) 自动切 MF(1) -> S1 -> S2 -> Release -> WriteStill -> FocusDrive 脉冲+停止 -> Settle -> 恢复 AF(2)） */
+    zvp_fb_ack_finished(&ctx);
+    memset(&g_mock_fb, 0, sizeof(g_mock_fb));
+    g_mock_fb.lens.has_electronic_lens = true;
+    g_mock_fb.lens.focal_x10 = 160u;
+    g_mock_fb.lens.focus_mode = ZVP_FB_FOCUS_MODE_AF; /* 实机 AF=2 */
+    g_mock_fb.lens.focus_mode_valid = true;
+    g_mock_fb.lens.focus_dist = 100;
+    /* fdist 无效 -> 自动包围回退为「归位 + 盲步进」，本用例验证的是快门闭环 */
+    g_mock_fb.lens.focus_dist_valid = false;
+    g_mock_fb.next_step_needs_stop = true;
+
+    zvp_fb_default_config(&cfg);
+    cfg.shot_count = 3u;
+    cfg.step_size  = 4u;
+    cfg.settle_ms  = 200u;
+    cfg.direction  = ZVP_FB_DIR_NEAR_TO_FAR;
+    cfg.auto_switch_mf = true;
+    zvp_fb_set_config(&ctx, &cfg);
+
+    uint64_t t = 1000u;
+    assert(zvp_fb_start(&ctx, t) == 0);
+    zvp_fb_tick(&ctx, t); /* PRECHECK -> 切入 MF(1) -> SWITCH_MF_WAIT */
+    assert(ctx.state == ZVP_FB_STATE_SWITCH_MF_WAIT &&
+           g_mock_fb.focus_mode_set_calls == 1 &&
+           g_mock_fb.last_focus_mode_set == ZVP_FB_FOCUS_MODE_MF);
+
+    t += ZVP_FB_POST_MF_WAIT_MS;
+    zvp_fb_tick(&ctx, t); /* -> 归位 STEP_START */
+    assert(ctx.state == ZVP_FB_STATE_STEP_START && ctx.homing);
+    zvp_fb_tick(&ctx, t); /* -> 归位 STEP_STOP_WAIT */
+    assert(ctx.state == ZVP_FB_STATE_STEP_STOP_WAIT);
+    t += ZVP_FB_STEP_GAP_MS;
+    zvp_fb_tick(&ctx, t); /* 归位完成 -> SHOOT_S1 */
+    assert(ctx.state == ZVP_FB_STATE_SHOOT_S1 && !ctx.homing);
+
+    for (uint32_t shot = 0u; shot < 3u; shot++) {
+        zvp_fb_tick(&ctx, t); /* S1 press -> SHOOT_S2 */
+        assert(ctx.state == ZVP_FB_STATE_SHOOT_S2 && g_mock_fb.s1_press_cnt == shot + 1u);
+        t += ZVP_FB_S1_HOLD_MS;
+        zvp_fb_tick(&ctx, t); /* S2 press -> SHOOT_ARM_WAIT（等待受理曝光后才允许释放） */
+        assert(ctx.state == ZVP_FB_STATE_SHOOT_ARM_WAIT && g_mock_fb.s2_press_cnt == shot + 1u);
+        assert(g_mock_fb.rel_cnt == shot); /* 未受理曝光前严禁释放 */
+        g_mock_fb.exp_seq++;  /* 模拟相机受理曝光 */
+        zvp_fb_tick(&ctx, t); /* ARM -> SHOOT_REL */
+        assert(ctx.state == ZVP_FB_STATE_SHOOT_REL);
+        t += ZVP_FB_S2_HOLD_MS;
+        zvp_fb_tick(&ctx, t); /* release -> WAIT_CAPTURE */
+        assert(ctx.state == ZVP_FB_STATE_WAIT_CAPTURE && g_mock_fb.rel_cnt == shot + 1u);
+
+        g_mock_fb.write_seq++;
+        t += 50u;
+        zvp_fb_tick(&ctx, t);
+        if (shot < 2u) {
+            assert(ctx.state == ZVP_FB_STATE_STEP_START && ctx.shots_done == shot + 1u);
+            /* 写卡后 800ms 收尾窗内不得驱动对焦 */
+            zvp_fb_tick(&ctx, t + 100u);
+            assert(ctx.state == ZVP_FB_STATE_STEP_START && g_mock_fb.step_start_calls == (int32_t)(1u + shot));
+            t += 800u;
+            zvp_fb_tick(&ctx, t); /* 解除等待 -> STEP_STOP_WAIT（单发自停，不下发假 STOP） */
+            assert(ctx.state == ZVP_FB_STATE_STEP_STOP_WAIT && g_mock_fb.step_stop_calls == 0);
+            t += ZVP_FB_STEP_GAP_MS;
+            zvp_fb_tick(&ctx, t); /* STEP_STOP_WAIT -> SETTLE */
+            assert(ctx.state == ZVP_FB_STATE_SETTLE && g_mock_fb.step_stop_calls == 0);
+            t += 200u;
+            zvp_fb_tick(&ctx, t); /* SETTLE -> SHOOT_S1 */
+            assert(ctx.state == ZVP_FB_STATE_SHOOT_S1);
+        } else {
+            assert(ctx.state == ZVP_FB_STATE_DONE && ctx.shots_done == 3u);
+        }
+    }
+    /* 3 张含 1 次开拍前反向归位：共 3 次步进（归位 1 + 张间 2），全程不发 spd=0 假 STOP，净位移 -40+40+40 */
+    assert(g_mock_fb.step_start_calls == 3 && g_mock_fb.step_stop_calls == 0);
+    assert(g_mock_fb.focus_mode_set_calls == 2 && g_mock_fb.last_focus_mode_set == ZVP_FB_FOCUS_MODE_AF); /* 已恢复 AF */
+    assert(g_mock_fb.lens.focus_dist == 140);
+
+    /* 4. 拍摄途中用户强行停止：确保释放按键、不发假 STOP、恢复原对焦模式 */
+    zvp_fb_ack_finished(&ctx);
+    g_mock_fb.lens.focus_mode = ZVP_FB_FOCUS_MODE_AF;
+    t = 5000u;
+    assert(zvp_fb_start(&ctx, t) == 0);
+    zvp_fb_tick(&ctx, t);
+    t += ZVP_FB_POST_MF_WAIT_MS;
+    zvp_fb_tick(&ctx, t); /* -> 归位 STEP_START */
+    zvp_fb_tick(&ctx, t); /* -> 归位 STEP_STOP_WAIT */
+    t += ZVP_FB_STEP_GAP_MS;
+    zvp_fb_tick(&ctx, t); /* -> SHOOT_S1 */
+    zvp_fb_tick(&ctx, t); /* SHOOT_S1 -> SHOOT_S2 (key held!) */
+    assert(g_mock_fb.keys_currently_held);
+    assert(zvp_fb_stop(&ctx, false, ZVP_FB_ERR_NONE) == 0);
+    assert(ctx.state == ZVP_FB_STATE_ABORTED);
+    assert(!g_mock_fb.keys_currently_held);
+    assert(g_mock_fb.step_stop_calls == 0);
+    assert(g_mock_fb.lens.focus_mode == ZVP_FB_FOCUS_MODE_AF);
+
+    /* 5. 马达限位触发提前优雅结束 + 单步测试校验 */
+    zvp_fb_ack_finished(&ctx);
+    g_mock_fb.next_step_limit = true;
+    t = 6000u;
+    assert(zvp_fb_start(&ctx, t) == 0);
+    zvp_fb_tick(&ctx, t); /* PRECHECK */
+    t += ZVP_FB_POST_MF_WAIT_MS;
+    zvp_fb_tick(&ctx, t); /* -> 归位 STEP_START */
+    zvp_fb_tick(&ctx, t); /* 归位阶段触限位不结束拍摄，经 280ms 等待后进入 S1 */
+    assert(ctx.state == ZVP_FB_STATE_STEP_STOP_WAIT);
+    t += ZVP_FB_STEP_GAP_MS;
+    zvp_fb_tick(&ctx, t);
+    assert(ctx.state == ZVP_FB_STATE_SHOOT_S1);
+    zvp_fb_tick(&ctx, t); /* S1 -> S2 */
+    t += ZVP_FB_S1_HOLD_MS;
+    zvp_fb_tick(&ctx, t); /* S2 -> ARM_WAIT */
+    assert(ctx.state == ZVP_FB_STATE_SHOOT_ARM_WAIT);
+    g_mock_fb.exp_seq++;
+    zvp_fb_tick(&ctx, t); /* ARM -> REL */
+    t += ZVP_FB_S2_HOLD_MS;
+    zvp_fb_tick(&ctx, t); /* REL -> WAIT */
+    g_mock_fb.write_seq++;
+    t += 50u;
+    zvp_fb_tick(&ctx, t); /* WAIT -> STEP_START（收尾窗内不驱动） */
+    t += 800u;
+    zvp_fb_tick(&ctx, t); /* hit_limit -> DONE */
+    assert(ctx.state == ZVP_FB_STATE_DONE && ctx.hit_limit);
+    assert(g_mock_fb.step_stop_calls == 0);
+
+    /* 5b. 单步测试校验：AF 下单步自动切 MF 并等待后步进且停留在 MF；MF 下单步直接步进且不发假 STOP */
+    zvp_fb_ack_finished(&ctx);
+    g_mock_fb.next_step_limit = false;
+    g_mock_fb.next_step_needs_stop = true;
+    g_mock_fb.lens.focus_mode = ZVP_FB_FOCUS_MODE_AF;
+    int prev_starts = g_mock_fb.step_start_calls;
+    assert(zvp_fb_manual_step_once(&ctx, ZVP_FB_DIR_FAR_TO_NEAR, 7000u) == 0);
+    assert(ctx.state == ZVP_FB_STATE_SWITCH_MF_WAIT);
+    assert(g_mock_fb.lens.focus_mode == ZVP_FB_FOCUS_MODE_MF);
+    zvp_fb_tick(&ctx, 7000u + ZVP_FB_POST_MF_WAIT_MS);
+    assert(ctx.state == ZVP_FB_STATE_STEP_STOP_WAIT);
+    zvp_fb_tick(&ctx, 7000u + ZVP_FB_POST_MF_WAIT_MS + ZVP_FB_STEP_GAP_MS);
+    assert(ctx.state == ZVP_FB_STATE_IDLE &&
+           g_mock_fb.step_start_calls == prev_starts + 1 &&
+           g_mock_fb.step_stop_calls == 0);
+    assert(g_mock_fb.last_step_dir == ZVP_FB_DIR_FAR_TO_NEAR);
+    assert(g_mock_fb.lens.focus_mode == ZVP_FB_FOCUS_MODE_MF); /* 保持停留在 MF */
+
+    /* 已在 MF 下直接触发第二步单步微调 */
+    assert(zvp_fb_manual_step_once(&ctx, ZVP_FB_DIR_NEAR_TO_FAR, 7500u) == 0);
+    assert(ctx.state == ZVP_FB_STATE_STEP_STOP_WAIT);
+    zvp_fb_tick(&ctx, 7500u + ZVP_FB_STEP_GAP_MS);
+    assert(ctx.state == ZVP_FB_STATE_IDLE &&
+           g_mock_fb.step_start_calls == prev_starts + 2 &&
+           g_mock_fb.step_stop_calls == 0);
+    assert(g_mock_fb.last_step_dir == ZVP_FB_DIR_NEAR_TO_FAR);
+
+    /* 6. 切入 MF 失败必须直接报错中止（绝不吞错），并校验错误名格式化 */
+    zvp_fb_ack_finished(&ctx);
+    g_mock_fb.lens.focus_mode = ZVP_FB_FOCUS_MODE_AF;
+    g_mock_fb.next_set_mode_rc = -5;
+    assert(zvp_fb_start(&ctx, 8000u) == 0);
+    zvp_fb_tick(&ctx, 8000u);
+    assert(ctx.state == ZVP_FB_STATE_ERROR && ctx.last_err == ZVP_FB_ERR_FOCUS_CMD_FAILED);
+    assert(ctx.last_diag_rc == (uint32_t)-5);
+    assert(strcmp(zvp_fb_err_name(ZVP_FB_ERR_IN_PLAYBACK), "IN_PLAYBACK") == 0);
+    assert(strcmp(zvp_fb_err_name(ZVP_FB_ERR_FOCUS_CMD_FAILED), "FOCUS_CMD_FAILED") == 0);
+}
+
+/* 遥控快门释放时序：必须等到相机受理曝光（曝光序号变化）后再发 stopCapture，
+ * 否则释放被丢弃、遥控键状态残留"按住"，后续 startStillCaptureBT 被静默忽略。 */
+static void test_focus_bracket_release_after_exposure(void)
+{
+    zvp_fb_platform_ops_t ops;
+    memset(&ops, 0, sizeof(ops));
+    ops.read_lens_info      = mock_fb_read_lens;
+    ops.set_focus_mode      = mock_fb_set_mode;
+    ops.step_focus_start    = mock_fb_step_start;
+    ops.step_focus_stop     = mock_fb_step_stop;
+    ops.trigger_shutter     = mock_fb_shutter;
+    ops.get_write_still_seq = mock_fb_write_seq;
+    ops.get_exposure_seq    = mock_fb_exp_seq;
+
+    zvp_fb_ctx_t ctx;
+    zvp_fb_init(&ctx, &ops);
+
+    memset(&g_mock_fb, 0, sizeof(g_mock_fb));
+    g_mock_fb.lens.has_electronic_lens = true;
+    g_mock_fb.lens.focus_mode = ZVP_FB_FOCUS_MODE_MF;
+    g_mock_fb.lens.focus_mode_valid = true;
+    g_mock_fb.next_step_needs_stop = false;
+
+    zvp_fb_config_t cfg;
+    zvp_fb_default_config(&cfg);
+    cfg.shot_count = 2u;
+    cfg.auto_switch_mf = false;
+    zvp_fb_set_config(&ctx, &cfg);
+
+    uint64_t t = 1000u;
+    assert(zvp_fb_start(&ctx, t) == 0);
+    zvp_fb_tick(&ctx, t);        /* PRECHECK -> 归位 STEP_START */
+    assert(ctx.state == ZVP_FB_STATE_STEP_START && ctx.homing);
+    zvp_fb_tick(&ctx, t);        /* 归位 -> STEP_STOP_WAIT (280ms) */
+    assert(ctx.state == ZVP_FB_STATE_STEP_STOP_WAIT);
+    t += ZVP_FB_STEP_GAP_MS;
+    zvp_fb_tick(&ctx, t);        /* 归位完成 -> SHOOT_S1 */
+    assert(ctx.state == ZVP_FB_STATE_SHOOT_S1 && !ctx.homing);
+    zvp_fb_tick(&ctx, t);        /* S1 -> SHOOT_S2 */
+    assert(ctx.state == ZVP_FB_STATE_SHOOT_S2);
+    t += ZVP_FB_S1_HOLD_MS;
+    zvp_fb_tick(&ctx, t);        /* S2 -> SHOOT_ARM_WAIT */
+    assert(ctx.state == ZVP_FB_STATE_SHOOT_ARM_WAIT);
+    assert(g_mock_fb.s2_press_cnt == 1u && g_mock_fb.rel_cnt == 0u);
+
+    /* 相机未受理曝光期间：连续 tick 均不得释放 */
+    for (uint32_t i = 1u; i <= 6u; i++) {
+        zvp_fb_tick(&ctx, t + i * 180u);
+        assert(ctx.state == ZVP_FB_STATE_SHOOT_ARM_WAIT);
+        assert(g_mock_fb.rel_cnt == 0u);
+    }
+
+    /* 受理曝光后进入 REL，并在 S2_HOLD 后释放 */
+    g_mock_fb.exp_seq++;
+    zvp_fb_tick(&ctx, t + 1200u);
+    assert(ctx.state == ZVP_FB_STATE_SHOOT_REL && g_mock_fb.rel_cnt == 0u);
+    zvp_fb_tick(&ctx, t + 1200u + ZVP_FB_S2_HOLD_MS);
+    assert(ctx.state == ZVP_FB_STATE_WAIT_CAPTURE && g_mock_fb.rel_cnt == 1u);
+
+    g_mock_fb.write_seq++;
+    zvp_fb_tick(&ctx, t + 1300u);
+    assert(ctx.state == ZVP_FB_STATE_STEP_START && ctx.shots_done == 1u);
+
+    /* 第 2 张：写卡收尾窗内不驱动，收尾完成后经 STEP_STOP_WAIT -> SETTLE -> SHOOT_S1，超时后仍强制释放 */
+    zvp_fb_tick(&ctx, t + 1400u);       /* 仍在收尾窗，状态保持 STEP_START */
+    assert(ctx.state == ZVP_FB_STATE_STEP_START);
+    zvp_fb_tick(&ctx, t + 2200u);       /* 收尾完成 -> STEP_STOP_WAIT */
+    assert(ctx.state == ZVP_FB_STATE_STEP_STOP_WAIT);
+    zvp_fb_tick(&ctx, t + 2200u + ZVP_FB_STEP_GAP_MS); /* -> SETTLE */
+    assert(ctx.state == ZVP_FB_STATE_SETTLE);
+    uint64_t t2 = t + 2200u + ZVP_FB_STEP_GAP_MS + cfg.settle_ms;
+    zvp_fb_tick(&ctx, t2);              /* SETTLE -> SHOOT_S1 */
+    assert(ctx.state == ZVP_FB_STATE_SHOOT_S1);
+    zvp_fb_tick(&ctx, t2);              /* S1 -> SHOOT_S2 */
+    assert(ctx.state == ZVP_FB_STATE_SHOOT_S2);
+    t2 += ZVP_FB_S1_HOLD_MS;
+    zvp_fb_tick(&ctx, t2);              /* S2 -> SHOOT_ARM_WAIT */
+    assert(ctx.state == ZVP_FB_STATE_SHOOT_ARM_WAIT && g_mock_fb.rel_cnt == 1u);
+
+    zvp_fb_tick(&ctx, t2 + ZVP_FB_SHUTTER_ARM_TIMEOUT_MS);
+    assert(ctx.state == ZVP_FB_STATE_SHOOT_REL); /* 超时兜底释放 */
+    zvp_fb_tick(&ctx, t2 + ZVP_FB_SHUTTER_ARM_TIMEOUT_MS + ZVP_FB_S2_HOLD_MS);
+    assert(ctx.state == ZVP_FB_STATE_WAIT_CAPTURE && g_mock_fb.rel_cnt == 2u);
+
+    zvp_fb_tick(&ctx, t2 + ZVP_FB_SHUTTER_ARM_TIMEOUT_MS + ZVP_FB_S2_HOLD_MS +
+                          ZVP_FB_CAPTURE_TIMEOUT_MS);
+    assert(ctx.state == ZVP_FB_STATE_ERROR && ctx.last_err == ZVP_FB_ERR_CAPTURE_TIMEOUT);
+    assert(!g_mock_fb.keys_currently_held);
+
+    zvp_fb_ack_finished(&ctx);
+    assert(ctx.state == ZVP_FB_STATE_IDLE);
+}
+
+/* 手动预设对焦点：闭环驱动到 fdist 目标，张数由预设点数量决定 */
+static void test_focus_bracket_preset_points(void)
+{
+    zvp_fb_platform_ops_t ops;
+    memset(&ops, 0, sizeof(ops));
+    ops.read_lens_info      = mock_fb_read_lens;
+    ops.set_focus_mode      = mock_fb_set_mode;
+    ops.step_focus_start    = mock_fb_step_start;
+    ops.step_focus_stop     = mock_fb_step_stop;
+    ops.trigger_shutter     = mock_fb_shutter;
+    ops.get_write_still_seq = mock_fb_write_seq;
+    ops.get_exposure_seq    = mock_fb_exp_seq;
+
+    zvp_fb_ctx_t ctx;
+    zvp_fb_init(&ctx, &ops);
+    memset(&g_mock_fb, 0, sizeof(g_mock_fb));
+    g_mock_fb.lens.has_electronic_lens = true;
+    g_mock_fb.lens.focus_mode = ZVP_FB_FOCUS_MODE_MF;
+    g_mock_fb.lens.focus_mode_valid = true;
+    g_mock_fb.lens.focus_dist_valid = true;
+    g_mock_fb.lens.focus_dist = 520;
+    g_mock_fb.next_step_needs_stop = true;
+
+    zvp_fb_config_t cfg;
+    zvp_fb_default_config(&cfg);
+    cfg.auto_switch_mf = false;
+    cfg.step_size = 2u;               /* mock 每次步进 20 单位，正好命中目标 */
+    cfg.shot_count = 2u;              /* 应被预设点数量 3 覆盖 */
+    zvp_fb_set_config(&ctx, &cfg);
+
+    ctx.preset_fd[0] = 500;
+    ctx.preset_fd[1] = 480;
+    ctx.preset_fd[2] = 520;             /* 第 3 点大于 480：验证离散 280ms 多步与 NEAR_TO_FAR 方向 */
+    ctx.preset_count = 3u;
+
+    uint64_t t = 2000u;
+    assert(zvp_fb_start(&ctx, t) == 0);
+    assert(ctx.shots_planned == 3u && ctx.preset_active && ctx.preset_target == 500);
+
+    /* 第 1 点：520 -> 500 (FAR_TO_NEAR, 1 步) */
+    zvp_fb_tick(&ctx, t);                 /* PRECHECK -> STEP_START（预设模式不归位） */
+    assert(ctx.state == ZVP_FB_STATE_STEP_START);
+    zvp_fb_tick(&ctx, t);                 /* 寻的 -> STEP_STOP_WAIT */
+    assert(ctx.state == ZVP_FB_STATE_STEP_STOP_WAIT && g_mock_fb.last_step_dir == ZVP_FB_DIR_FAR_TO_NEAR);
+    t += ZVP_FB_STEP_GAP_MS;
+    zvp_fb_tick(&ctx, t);                 /* 到位 -> SHOOT_S1 */
+    assert(ctx.state == ZVP_FB_STATE_SHOOT_S1 && g_mock_fb.lens.focus_dist == 500);
+    zvp_fb_tick(&ctx, t);
+    t += ZVP_FB_S1_HOLD_MS;
+    zvp_fb_tick(&ctx, t);
+    g_mock_fb.exp_seq++;
+    zvp_fb_tick(&ctx, t);
+    t += ZVP_FB_S2_HOLD_MS;
+    zvp_fb_tick(&ctx, t);
+    g_mock_fb.write_seq++;
+    t += 50u;
+    zvp_fb_tick(&ctx, t);                 /* shot 1 done -> STEP_START (target=480) */
+    assert(ctx.shots_done == 1u && ctx.state == ZVP_FB_STATE_STEP_START && ctx.preset_target == 480);
+
+    /* 第 2 点：500 -> 480 (FAR_TO_NEAR, 1 步) */
+    t += 800u;
+    zvp_fb_tick(&ctx, t);
+    assert(ctx.state == ZVP_FB_STATE_STEP_STOP_WAIT && g_mock_fb.last_step_dir == ZVP_FB_DIR_FAR_TO_NEAR);
+    t += ZVP_FB_STEP_GAP_MS;
+    zvp_fb_tick(&ctx, t);
+    assert(ctx.state == ZVP_FB_STATE_SHOOT_S1 && g_mock_fb.lens.focus_dist == 480);
+    zvp_fb_tick(&ctx, t);
+    t += ZVP_FB_S1_HOLD_MS;
+    zvp_fb_tick(&ctx, t);
+    g_mock_fb.exp_seq++;
+    zvp_fb_tick(&ctx, t);
+    t += ZVP_FB_S2_HOLD_MS;
+    zvp_fb_tick(&ctx, t);
+    g_mock_fb.write_seq++;
+    t += 50u;
+    zvp_fb_tick(&ctx, t);                 /* shot 2 done -> STEP_START (target=520) */
+    assert(ctx.shots_done == 2u && ctx.state == ZVP_FB_STATE_STEP_START && ctx.preset_target == 520);
+
+    /* 第 3 点：480 -> 500 -> 520 (NEAR_TO_FAR, 按 280ms 节拍离散走 2 步且不发假 STOP) */
+    t += 800u;
+    zvp_fb_tick(&ctx, t);
+    assert(ctx.state == ZVP_FB_STATE_STEP_STOP_WAIT && g_mock_fb.last_step_dir == ZVP_FB_DIR_NEAR_TO_FAR);
+    t += ZVP_FB_STEP_GAP_MS;
+    zvp_fb_tick(&ctx, t);                 /* 500 未到位 -> 回 STEP_START */
+    assert(ctx.state == ZVP_FB_STATE_STEP_START && g_mock_fb.lens.focus_dist == 500);
+    zvp_fb_tick(&ctx, t);                 /* 第 2 步 -> STEP_STOP_WAIT */
+    assert(ctx.state == ZVP_FB_STATE_STEP_STOP_WAIT);
+    t += ZVP_FB_STEP_GAP_MS;
+    zvp_fb_tick(&ctx, t);                 /* 520 到位 -> SHOOT_S1 */
+    assert(ctx.state == ZVP_FB_STATE_SHOOT_S1 && g_mock_fb.lens.focus_dist == 520);
+    zvp_fb_tick(&ctx, t);
+    t += ZVP_FB_S1_HOLD_MS;
+    zvp_fb_tick(&ctx, t);
+    g_mock_fb.exp_seq++;
+    zvp_fb_tick(&ctx, t);
+    t += ZVP_FB_S2_HOLD_MS;
+    zvp_fb_tick(&ctx, t);
+    g_mock_fb.write_seq++;
+    t += 50u;
+    zvp_fb_tick(&ctx, t);
+    assert(ctx.state == ZVP_FB_STATE_DONE && ctx.shots_done == 3u);
+    assert(g_mock_fb.lens.focus_dist == 520);
+    assert(g_mock_fb.s2_press_cnt == 3u && g_mock_fb.rel_cnt == 3u);
+    assert(g_mock_fb.step_stop_calls == 0);
+    zvp_fb_ack_finished(&ctx);
+}
+
+/* AF 模式下记录对焦点：fdist 恒为哨兵，必须临时切 MF 读到真实值再切回 */
+static void test_focus_bracket_preset_add_af_switch(void)
+{
+    zvp_fb_platform_ops_t ops;
+    memset(&ops, 0, sizeof(ops));
+    ops.read_lens_info = mock_fb_read_lens;
+    ops.set_focus_mode = mock_fb_set_mode;
+
+    zvp_fb_ctx_t ctx;
+    zvp_fb_init(&ctx, &ops);
+    ctx.preset_count = 0u;
+    ctx.preset_add_pending = false;
+    memset(&g_mock_fb, 0, sizeof(g_mock_fb));
+    g_mock_fb.lens.has_electronic_lens = true;
+    g_mock_fb.lens.focus_mode = ZVP_FB_FOCUS_MODE_AF;
+    g_mock_fb.lens.focus_mode_valid = true;
+    g_mock_fb.lens.focus_dist = 65536000;   /* AF 模式下的哨兵读数 */
+    g_mock_fb.lens.focus_dist_valid = true;
+
+    uint64_t t = 1000u;
+    /* AF 模式请求记录 -> 挂起并切 MF，尚未记录 */
+    assert(zvp_fb_preset_request_add(&ctx, t) == 0);
+    assert(ctx.preset_add_pending);
+    assert(ctx.preset_count == 0u);
+    assert(g_mock_fb.focus_mode_set_calls == 1);
+    assert(g_mock_fb.last_focus_mode_set == ZVP_FB_FOCUS_MODE_MF);
+
+    /* 切 MF 后 450ms 内不读取，避免拿到旧哨兵值 */
+    assert(zvp_fb_preset_poll_pending(&ctx, t + 100u) == 0);
+    assert(zvp_fb_preset_poll_pending(&ctx, t + 400u) == 0);
+    assert(ctx.preset_count == 0u);
+
+    /* 模拟读数更新为真实镜片位置，450ms 后记录成功并切回 AF */
+    g_mock_fb.lens.focus_dist = 480;
+    assert(zvp_fb_preset_poll_pending(&ctx, t + ZVP_FB_POST_MF_WAIT_MS) == 1);
+    assert(ctx.preset_count == 1u && ctx.preset_fd[0] == 480);
+    assert(!ctx.preset_add_pending);
+    assert(g_mock_fb.focus_mode_set_calls == 2);
+    assert(g_mock_fb.last_focus_mode_set == ZVP_FB_FOCUS_MODE_AF);
+
+    /* MF 模式直接记录，不应再切换模式 */
+    g_mock_fb.lens.focus_mode = ZVP_FB_FOCUS_MODE_MF;
+    g_mock_fb.lens.focus_dist = 520;
+    int set_before = g_mock_fb.focus_mode_set_calls;
+    assert(zvp_fb_preset_request_add(&ctx, t + 400u) == 1);
+    assert(ctx.preset_count == 2u && ctx.preset_fd[1] == 520);
+    assert(g_mock_fb.focus_mode_set_calls == set_before);
+
+    /* 撤销与清空 */
+    assert(zvp_fb_preset_undo(&ctx) == 1u);
+    assert(zvp_fb_preset_undo(&ctx) == 0u);
+    assert(zvp_fb_preset_undo(&ctx) == 0u);  /* 空撤销不越界 */
+    ctx.preset_fd[0] = 400;
+    ctx.preset_count = 1u;
+    zvp_fb_preset_clear(&ctx);
+    assert(ctx.preset_count == 0u);
+
+    /* 超时：切 MF 失败导致读数始终不可用，超时放弃并尝试切回原模式 */
+    g_mock_fb.lens.focus_mode = ZVP_FB_FOCUS_MODE_AF;
+    g_mock_fb.lens.focus_dist = 65536000;
+    g_mock_fb.next_set_mode_rc = -1;   /* 相机拒绝切 MF */
+    uint64_t t2 = 5000u;
+    int set_before2 = g_mock_fb.focus_mode_set_calls;
+    assert(zvp_fb_preset_request_add(&ctx, t2) == 0);
+    assert(ctx.preset_add_pending);
+    assert(zvp_fb_preset_poll_pending(&ctx, t2 + ZVP_FB_PRESET_ADD_TIMEOUT_MS + 50u) == -1);
+    assert(!ctx.preset_add_pending);
+    assert(ctx.preset_count == 0u);
+    /* 超时后仍应尝试切回原 AF 模式 */
+    assert(g_mock_fb.last_focus_mode_set == ZVP_FB_FOCUS_MODE_AF);
+    assert(g_mock_fb.focus_mode_set_calls == set_before2 + 2);
+    g_mock_fb.next_set_mode_rc = 0;
+}
+
+/* 自动包围单张推进：S1 -> S2 -> ARM -> REL -> WAIT -> 下一状态 */
+static void fb_test_shoot_one(zvp_fb_ctx_t *ctx, uint64_t *t)
+{
+    zvp_fb_tick(ctx, *t);                 /* S1 -> S2 */
+    assert(ctx->state == ZVP_FB_STATE_SHOOT_S2);
+    *t += ZVP_FB_S1_HOLD_MS;
+    zvp_fb_tick(ctx, *t);                 /* S2 -> ARM */
+    g_mock_fb.exp_seq++;
+    zvp_fb_tick(ctx, *t);                 /* ARM -> REL */
+    *t += ZVP_FB_S2_HOLD_MS;
+    zvp_fb_tick(ctx, *t);                 /* REL -> WAIT */
+    g_mock_fb.write_seq++;
+    *t += 50u;
+    zvp_fb_tick(ctx, *t);                 /* WAIT -> 完成或下一状态 */
+}
+
+/* 自动包围：按 1~10 档查表映射 (spd, repeat)，每步固定 280ms 自停、绝不发假 STOP，
+ * 全部连发后再进 SETTLE 等满 cfg.settle_ms，取停稳后 fdist 更新并判限位。 */
+static void test_focus_bracket_auto_bracket(void)
+{
+    zvp_fb_platform_ops_t ops;
+    memset(&ops, 0, sizeof(ops));
+    ops.read_lens_info      = mock_fb_read_lens;
+    ops.set_focus_mode      = mock_fb_set_mode;
+    ops.step_focus_start    = mock_fb_step_start;
+    ops.step_focus_stop     = mock_fb_step_stop;
+    ops.trigger_shutter     = mock_fb_shutter;
+    ops.get_write_still_seq = mock_fb_write_seq;
+    ops.get_exposure_seq    = mock_fb_exp_seq;
+
+    zvp_fb_ctx_t ctx;
+    zvp_fb_config_t cfg;
+
+    /* ---- 用例 0：1~10 档 (spd, repeat) 真相映射表及越界钳位 ---- */
+    {
+        static const struct { uint8_t inc; int spd; uint8_t rep; } k_map[] = {
+            { 0u,  0, 1u }, /* 低于下界钳位到 1 */
+            { 1u,  0, 1u }, { 2u,  0, 2u }, { 3u,  0, 3u },
+            { 4u,  2, 1u }, { 5u,  3, 1u }, { 6u,  3, 2u },
+            { 7u,  3, 3u }, { 8u,  3, 4u }, { 9u,  3, 6u },
+            { 10u, 3, 8u }, { 11u, 3, 8u } /* 高于上界钳位到 10 */
+        };
+        for (uint32_t i = 0u; i < sizeof(k_map) / sizeof(k_map[0]); i++) {
+            int spd = -1;
+            uint8_t rep = 0u;
+            zvp_fb_step_profile(k_map[i].inc, &spd, &rep);
+            assert(spd == k_map[i].spd && rep == k_map[i].rep);
+            assert(zvp_fb_calc_pulse_ms(k_map[i].inc) == (uint32_t)k_map[i].rep * ZVP_FB_STEP_GAP_MS);
+        }
+    }
+
+    /* ---- 用例 1：0→+ 档位 6 (spd=3, rep=2) 三张，280ms 不追帧间隔 + SETTLE 后才更新/拍摄 ---- */
+    zvp_fb_init(&ctx, &ops);
+    memset(&g_mock_fb, 0, sizeof(g_mock_fb));
+    g_mock_fb.lens.has_electronic_lens = true;
+    g_mock_fb.lens.focus_mode = ZVP_FB_FOCUS_MODE_MF;
+    g_mock_fb.lens.focus_mode_valid = true;
+    g_mock_fb.lens.focus_dist_valid = true;
+    g_mock_fb.lens.focus_dist = 2000;
+    g_mock_fb.next_step_needs_stop = true;
+
+    zvp_fb_default_config(&cfg);
+    cfg.auto_switch_mf = false;
+    cfg.step_size  = 6u;               /* (spd=3, rep=2) -> 每张 2 发，总预计 560ms */
+    cfg.settle_ms  = 300u;
+    cfg.shot_count = 3u;
+    cfg.order      = ZVP_FB_ORDER_0_TO_PLUS;
+    zvp_fb_set_config(&ctx, &cfg);
+
+    uint64_t t = 3000u;
+    assert(zvp_fb_start(&ctx, t) == 0);
+    zvp_fb_tick(&ctx, t);             /* PRECHECK -> STEP_START */
+    assert(ctx.state == ZVP_FB_STATE_STEP_START);
+    assert(ctx.preset_active && ctx.auto_bracket && !ctx.auto_three);
+    assert(ctx.preset_count == 0u);
+    assert(ctx.auto_base_fd == 2000);
+    assert(ctx.auto_step_pulse_ms == 2u * ZVP_FB_STEP_GAP_MS);
+    assert(ctx.shots_planned == 3u);
+    assert(!ctx.homing_pending);
+
+    zvp_fb_tick(&ctx, t);             /* 第 1 张：当前焦点，不驱动 */
+    assert(ctx.state == ZVP_FB_STATE_SHOOT_S1);
+    assert(g_mock_fb.step_start_calls == 0);
+    fb_test_shoot_one(&ctx, &t);
+    assert(ctx.shots_done == 1u);
+    assert(ctx.state == ZVP_FB_STATE_STEP_START);
+    assert(ctx.auto_repeat_left == 1u);
+
+    for (uint32_t shot = 1u; shot < 3u; shot++) {
+        t += 800u;                    /* 写卡收尾窗 */
+        zvp_fb_tick(&ctx, t);         /* 第 1 发 -> STEP_STOP_WAIT */
+        assert(ctx.state == ZVP_FB_STATE_STEP_STOP_WAIT);
+        assert(g_mock_fb.last_step_dir == ZVP_FB_DIR_NEAR_TO_FAR);
+        assert(ctx.step_pulse_ms == ZVP_FB_STEP_GAP_MS);
+        /* 故意超过 280ms (等 400ms) 再 tick，验证不因上步超期而压缩下一发 280ms 间隔 */
+        t += ZVP_FB_STEP_GAP_MS + 120u;
+        zvp_fb_tick(&ctx, t);         /* 第 1 发完成 -> 回 STEP_START */
+        assert(ctx.state == ZVP_FB_STATE_STEP_START && ctx.auto_repeat_left == 0u);
+
+        zvp_fb_tick(&ctx, t);         /* 第 2 发 -> STEP_STOP_WAIT */
+        assert(ctx.state == ZVP_FB_STATE_STEP_STOP_WAIT);
+        /* 即使上一发延迟 120ms，不到 280ms 绝不提前完成 */
+        zvp_fb_tick(&ctx, t + ZVP_FB_STEP_GAP_MS - 1u);
+        assert(ctx.state == ZVP_FB_STATE_STEP_STOP_WAIT);
+        t += ZVP_FB_STEP_GAP_MS;
+        zvp_fb_tick(&ctx, t);         /* 全部连发完成 -> 必须进 SETTLE */
+        assert(ctx.state == ZVP_FB_STATE_SETTLE);
+        /* SETTLE 未满前不得读数更新 auto_last_fd 或进 SHOOT_S1 */
+        zvp_fb_tick(&ctx, t + cfg.settle_ms - 1u);
+        assert(ctx.state == ZVP_FB_STATE_SETTLE);
+        t += cfg.settle_ms;
+        zvp_fb_tick(&ctx, t);         /* SETTLE 完成 -> 停稳判限位后进 SHOOT_S1 */
+        assert(ctx.state == ZVP_FB_STATE_SHOOT_S1);
+        assert(ctx.auto_last_fd == 2000 + (int32_t)shot * 120);
+        assert(!ctx.auto_step_pending);
+        fb_test_shoot_one(&ctx, &t);
+        assert(ctx.shots_done == shot + 1u);
+    }
+    assert(ctx.state == ZVP_FB_STATE_DONE && ctx.shots_done == 3u);
+    assert(g_mock_fb.lens.focus_dist == 2240);   /* 2000 -> 2120 -> 2240 */
+    assert(g_mock_fb.s2_press_cnt == 3u && g_mock_fb.rel_cnt == 3u);
+    assert(g_mock_fb.step_start_calls == 4 && g_mock_fb.step_stop_calls == 0);
+    zvp_fb_ack_finished(&ctx);
+
+    /* ---- 用例 2：0→-→+ 档位 6 (K=2)，第 2 张近 2 发，第 3 张远 2*K=4 发 ---- */
+    zvp_fb_init(&ctx, &ops);
+    memset(&g_mock_fb, 0, sizeof(g_mock_fb));
+    g_mock_fb.lens.has_electronic_lens = true;
+    g_mock_fb.lens.focus_mode = ZVP_FB_FOCUS_MODE_MF;
+    g_mock_fb.lens.focus_mode_valid = true;
+    g_mock_fb.lens.focus_dist_valid = true;
+    g_mock_fb.lens.focus_dist = 2000;
+    g_mock_fb.next_step_needs_stop = true;
+
+    zvp_fb_default_config(&cfg);
+    cfg.auto_switch_mf = false;
+    cfg.step_size  = 6u;               /* K = 2 */
+    cfg.settle_ms  = 300u;
+    cfg.shot_count = 7u;              /* 应被 3 张覆盖 */
+    cfg.order      = ZVP_FB_ORDER_0_MINUS_PLUS;
+    zvp_fb_set_config(&ctx, &cfg);
+
+    t = 6000u;
+    assert(zvp_fb_start(&ctx, t) == 0);
+    zvp_fb_tick(&ctx, t);
+    assert(ctx.state == ZVP_FB_STATE_STEP_START);
+    assert(ctx.preset_active && ctx.auto_three && !ctx.auto_bracket);
+    assert(ctx.shots_planned == 3u);
+    assert(ctx.auto_step_pulse_ms == 2u * ZVP_FB_STEP_GAP_MS);
+
+    /* 第 1 张：当前焦点 2000 */
+    zvp_fb_tick(&ctx, t);
+    assert(ctx.state == ZVP_FB_STATE_SHOOT_S1);
+    fb_test_shoot_one(&ctx, &t);
+    assert(ctx.state == ZVP_FB_STATE_STEP_START);
+    assert(ctx.auto_repeat_left == 1u);   /* 第 2 张往近走 K=2 发 */
+
+    /* 第 2 张：往近 2 发 (2000 -> 1940 -> 1880) + SETTLE */
+    t += 800u;
+    for (uint32_t k = 0u; k < 2u; k++) {
+        zvp_fb_tick(&ctx, t);
+        assert(ctx.state == ZVP_FB_STATE_STEP_STOP_WAIT);
+        assert(g_mock_fb.last_step_dir == ZVP_FB_DIR_FAR_TO_NEAR);
+        t += ZVP_FB_STEP_GAP_MS;
+        zvp_fb_tick(&ctx, t);
+        if (k == 0u) {
+            assert(ctx.state == ZVP_FB_STATE_STEP_START && ctx.auto_repeat_left == 0u);
+        } else {
+            assert(ctx.state == ZVP_FB_STATE_SETTLE);
+        }
+    }
+    t += cfg.settle_ms;
+    zvp_fb_tick(&ctx, t);
+    assert(ctx.state == ZVP_FB_STATE_SHOOT_S1);
+    assert(g_mock_fb.lens.focus_dist == 1880);
+    fb_test_shoot_one(&ctx, &t);
+    assert(ctx.state == ZVP_FB_STATE_STEP_START);
+    assert(ctx.auto_repeat_left == 3u);   /* 第 3 张往远走 2*K=4 发 -> repeat_left=3 */
+
+    /* 第 3 张：近点 -> 原位 -> 远侧 4 发 (1880 -> 1940 -> 2000 -> 2060 -> 2120) + SETTLE */
+    t += 800u;
+    for (uint32_t k = 0u; k < 4u; k++) {
+        zvp_fb_tick(&ctx, t);
+        assert(ctx.state == ZVP_FB_STATE_STEP_STOP_WAIT);
+        assert(g_mock_fb.last_step_dir == ZVP_FB_DIR_NEAR_TO_FAR);
+        t += ZVP_FB_STEP_GAP_MS;
+        zvp_fb_tick(&ctx, t);
+        if (k < 3u) {
+            assert(ctx.state == ZVP_FB_STATE_STEP_START && ctx.auto_repeat_left == 2u - k);
+        } else {
+            assert(ctx.state == ZVP_FB_STATE_SETTLE);
+        }
+    }
+    t += cfg.settle_ms;
+    zvp_fb_tick(&ctx, t);
+    assert(ctx.state == ZVP_FB_STATE_SHOOT_S1);
+    assert(g_mock_fb.lens.focus_dist == 2120);   /* 对称越过原位 2000 (+120) */
+    fb_test_shoot_one(&ctx, &t);
+
+    assert(ctx.state == ZVP_FB_STATE_DONE && ctx.shots_done == 3u);
+    assert(g_mock_fb.step_start_calls == 6 && g_mock_fb.step_stop_calls == 0);   /* 近 2 发 + 远 4 发 */
+    zvp_fb_ack_finished(&ctx);
+
+    /* ---- 用例 3：触远限位提前结束，不等拍满张数 ---- */
+    zvp_fb_init(&ctx, &ops);
+    memset(&g_mock_fb, 0, sizeof(g_mock_fb));
+    g_mock_fb.lens.has_electronic_lens = true;
+    g_mock_fb.lens.focus_mode = ZVP_FB_FOCUS_MODE_MF;
+    g_mock_fb.lens.focus_mode_valid = true;
+    g_mock_fb.lens.focus_dist_valid = true;
+    g_mock_fb.lens.focus_dist = 2000;
+    g_mock_fb.next_step_needs_stop = true;
+
+    zvp_fb_default_config(&cfg);
+    cfg.auto_switch_mf = false;
+    cfg.step_size  = 4u;
+    cfg.shot_count = 20u;
+    cfg.order      = ZVP_FB_ORDER_0_TO_PLUS;
+    zvp_fb_set_config(&ctx, &cfg);
+
+    t = 9000u;
+    assert(zvp_fb_start(&ctx, t) == 0);
+    zvp_fb_tick(&ctx, t);
+    assert(ctx.shots_planned == 20u);
+    zvp_fb_tick(&ctx, t);             /* 第 1 张原位 */
+    assert(ctx.state == ZVP_FB_STATE_SHOOT_S1);
+    fb_test_shoot_one(&ctx, &t);
+    assert(ctx.state == ZVP_FB_STATE_STEP_START);
+
+    g_mock_fb.next_step_limit = true;  /* 第 2 张驱动即报限位 */
+    t += 800u;
+    zvp_fb_tick(&ctx, t);
+    assert(ctx.state == ZVP_FB_STATE_DONE);
+    assert(ctx.hit_limit);
+    assert(ctx.shots_done == 1u);      /* 只拍了第 1 张就收尾 */
+    assert(g_mock_fb.step_stop_calls == 0);
+    zvp_fb_ack_finished(&ctx);
+
+    /* ---- 用例 4：向远连发中途到达无穷远 (65536000) 截断剩余连发并拍下无穷远帧，下一张直接收尾 ---- */
+    zvp_fb_init(&ctx, &ops);
+    memset(&g_mock_fb, 0, sizeof(g_mock_fb));
+    g_mock_fb.lens.has_electronic_lens = true;
+    g_mock_fb.lens.focus_mode = ZVP_FB_FOCUS_MODE_MF;
+    g_mock_fb.lens.focus_mode_valid = true;
+    g_mock_fb.lens.focus_dist_valid = true;
+    g_mock_fb.lens.focus_dist = ZVP_FB_FD_FAR_END - 100; /* 第 1 发 +80=FAR-20，第 2 发 >=FAR */
+
+    zvp_fb_default_config(&cfg);
+    cfg.auto_switch_mf = false;
+    cfg.step_size  = 8u;               /* (spd=3, rep=4) */
+    cfg.settle_ms  = 300u;
+    cfg.shot_count = 10u;
+    cfg.order      = ZVP_FB_ORDER_0_TO_PLUS;
+    zvp_fb_set_config(&ctx, &cfg);
+
+    t = 12000u;
+    assert(zvp_fb_start(&ctx, t) == 0);
+    zvp_fb_tick(&ctx, t);
+    zvp_fb_tick(&ctx, t);             /* 第 1 张：FAR-100 */
+    fb_test_shoot_one(&ctx, &t);
+    assert(ctx.shots_done == 1u && ctx.auto_repeat_left == 3u);
+
+    t += 800u;
+    zvp_fb_tick(&ctx, t);             /* 第 2 张第 1 发 -> FAR-20 */
+    assert(ctx.state == ZVP_FB_STATE_STEP_STOP_WAIT);
+    t += ZVP_FB_STEP_GAP_MS;
+    zvp_fb_tick(&ctx, t);             /* 未到无穷远，继续第 2 发 */
+    assert(ctx.state == ZVP_FB_STATE_STEP_START && ctx.auto_repeat_left == 2u);
+
+    zvp_fb_tick(&ctx, t);             /* 第 2 发 -> FAR+60 >= 65536000 */
+    assert(ctx.state == ZVP_FB_STATE_STEP_STOP_WAIT);
+    t += ZVP_FB_STEP_GAP_MS;
+    zvp_fb_tick(&ctx, t);             /* 途经无穷远立刻截断剩余连发，直接进 SETTLE */
+    assert(ctx.state == ZVP_FB_STATE_SETTLE && ctx.auto_repeat_left == 0u);
+    assert(g_mock_fb.step_start_calls == 2); /* 只发了 2 枪，没打满 4 枪 */
+
+    t += cfg.settle_ms;
+    zvp_fb_tick(&ctx, t);             /* pre_fd < FAR -> 必须允许拍下无穷远这一张 */
+    assert(ctx.state == ZVP_FB_STATE_SHOOT_S1);
+    fb_test_shoot_one(&ctx, &t);
+    assert(ctx.shots_done == 2u);
+
+    /* 第 3 张：已在无穷远，发驱动经 SETTLE 发现 pre>=FAR && cur>=FAR -> 直接干净收尾，无废片 */
+    t += 800u;
+    zvp_fb_tick(&ctx, t);
+    assert(ctx.state == ZVP_FB_STATE_STEP_STOP_WAIT);
+    t += ZVP_FB_STEP_GAP_MS;
+    zvp_fb_tick(&ctx, t);
+    assert(ctx.state == ZVP_FB_STATE_SETTLE && ctx.auto_repeat_left == 0u);
+    t += cfg.settle_ms;
+    zvp_fb_tick(&ctx, t);
+    assert(ctx.state == ZVP_FB_STATE_DONE && ctx.hit_limit);
+    assert(strcmp(ctx.status_msg, "done (focus limit)") == 0);
+    assert(ctx.shots_done == 2u);     /* 仅 2 张，未拍多余废片 */
+    zvp_fb_ack_finished(&ctx);
+
+    /* ---- 用例 5：fdist 不可用 -> 回退归位盲步进，不进入自动包围 ---- */
+    zvp_fb_init(&ctx, &ops);
+    memset(&g_mock_fb, 0, sizeof(g_mock_fb));
+    g_mock_fb.lens.has_electronic_lens = true;
+    g_mock_fb.lens.focus_mode = ZVP_FB_FOCUS_MODE_MF;
+    g_mock_fb.lens.focus_mode_valid = true;
+    g_mock_fb.lens.focus_dist_valid = false;
+    g_mock_fb.lens.focus_dist = 0;
+    g_mock_fb.next_step_needs_stop = true;
+
+    zvp_fb_default_config(&cfg);
+    cfg.auto_switch_mf = false;
+    cfg.step_size  = 4u;
+    cfg.shot_count = 5u;
+    cfg.order      = ZVP_FB_ORDER_0_TO_PLUS;
+    zvp_fb_set_config(&ctx, &cfg);
+
+    t = 15000u;
+    assert(zvp_fb_start(&ctx, t) == 0);
+    zvp_fb_tick(&ctx, t);
+    assert(ctx.state == ZVP_FB_STATE_STEP_START);
+    assert(!ctx.auto_bracket && !ctx.auto_three);
+    assert(!ctx.preset_active);
+    assert(ctx.homing);               /* 回退到归位盲步进 */
+    assert(ctx.shots_planned == 5u);  /* 仍按设定张数拍 */
+    zvp_fb_stop(&ctx, false, ZVP_FB_ERR_NONE);
+    zvp_fb_ack_finished(&ctx);
+
+    /* ---- 用例 6：spd>=2 驱动受理但零位移 -> SETTLE 后才判停滞，重发一次仍不动则判限位收尾 ---- */
+    zvp_fb_init(&ctx, &ops);
+    memset(&g_mock_fb, 0, sizeof(g_mock_fb));
+    g_mock_fb.lens.has_electronic_lens = true;
+    g_mock_fb.lens.focus_mode = ZVP_FB_FOCUS_MODE_MF;
+    g_mock_fb.lens.focus_mode_valid = true;
+    g_mock_fb.lens.focus_dist_valid = true;
+    g_mock_fb.lens.focus_dist = 2000;
+    g_mock_fb.next_step_needs_stop = true;
+    g_mock_fb.no_move = true;
+
+    zvp_fb_default_config(&cfg);
+    cfg.auto_switch_mf = false;
+    cfg.step_size  = 4u;              /* spd=2, rep=1 */
+    cfg.settle_ms  = 300u;
+    cfg.shot_count = 5u;
+    cfg.order      = ZVP_FB_ORDER_0_TO_PLUS;
+    zvp_fb_set_config(&ctx, &cfg);
+
+    t = 30000u;
+    assert(zvp_fb_start(&ctx, t) == 0);
+    zvp_fb_tick(&ctx, t);
+    assert(ctx.state == ZVP_FB_STATE_STEP_START);
+
+    zvp_fb_tick(&ctx, t);             /* 第 1 张原位 */
+    assert(ctx.state == ZVP_FB_STATE_SHOOT_S1);
+    fb_test_shoot_one(&ctx, &t);
+    assert(ctx.shots_done == 1u);
+    assert(ctx.state == ZVP_FB_STATE_STEP_START);
+
+    /* 第 2 张：经 STEP_STOP_WAIT -> SETTLE 后发现零位移 -> 重发一次；重发经 SETTLE 仍零位移 -> 收尾 */
+    t += 800u;
+    zvp_fb_tick(&ctx, t);
+    assert(ctx.state == ZVP_FB_STATE_STEP_STOP_WAIT);
+    t += ZVP_FB_STEP_GAP_MS;
+    zvp_fb_tick(&ctx, t);             /* -> SETTLE */
+    assert(ctx.state == ZVP_FB_STATE_SETTLE);
+    t += cfg.settle_ms;
+    zvp_fb_tick(&ctx, t);             /* SETTLE 结束判定零位移并重发 */
+    assert(ctx.state == ZVP_FB_STATE_STEP_START);
+    assert(ctx.auto_retry == 1u && ctx.auto_stall == 1u);
+    zvp_fb_tick(&ctx, t);             /* 重发驱动 */
+    assert(ctx.state == ZVP_FB_STATE_STEP_STOP_WAIT);
+    t += ZVP_FB_STEP_GAP_MS;
+    zvp_fb_tick(&ctx, t);             /* -> SETTLE */
+    assert(ctx.state == ZVP_FB_STATE_SETTLE);
+    t += cfg.settle_ms;
+    zvp_fb_tick(&ctx, t);             /* 再次零位移：连续两次 -> 收尾 */
+    assert(ctx.state == ZVP_FB_STATE_DONE && ctx.hit_limit);
+    assert(strcmp(ctx.status_msg, "done (focus limit)") == 0);
+    assert(ctx.auto_stall == 2u && ctx.shots_done == 1u); /* 第 2 张未拍，无重复帧 */
+    zvp_fb_ack_finished(&ctx);
+
+    /* ---- 用例 7：spd==0 微步近端量化台阶场景：禁止重发，按累计微步脉冲数 (>=16 枪) 判限位 ---- */
+    {
+        static const struct { uint8_t inc; uint8_t rep; uint32_t limit; } k_spd0_cases[] = {
+            { 1u, 1u, 16u },
+            { 2u, 2u,  8u },
+            { 3u, 3u,  6u }
+        };
+        for (uint32_t ci = 0u; ci < sizeof(k_spd0_cases) / sizeof(k_spd0_cases[0]); ci++) {
+            uint8_t  inc   = k_spd0_cases[ci].inc;
+            uint8_t  rep   = k_spd0_cases[ci].rep;
+            uint32_t limit = k_spd0_cases[ci].limit;
+
+            zvp_fb_init(&ctx, &ops);
+            memset(&g_mock_fb, 0, sizeof(g_mock_fb));
+            g_mock_fb.lens.has_electronic_lens = true;
+            g_mock_fb.lens.focus_mode = ZVP_FB_FOCUS_MODE_MF;
+            g_mock_fb.lens.focus_mode_valid = true;
+            g_mock_fb.lens.focus_dist_valid = true;
+            g_mock_fb.lens.focus_dist = 250;  /* 近端 */
+            g_mock_fb.no_move = true;         /* 模拟连续步进未跨过量化台阶 */
+
+            zvp_fb_default_config(&cfg);
+            cfg.auto_switch_mf = false;
+            cfg.step_size  = inc;
+            cfg.settle_ms  = 300u;
+            cfg.shot_count = 20u;
+            cfg.order      = ZVP_FB_ORDER_0_TO_PLUS;
+            zvp_fb_set_config(&ctx, &cfg);
+
+            t = 40000u + (uint64_t)ci * 50000u;
+            assert(zvp_fb_start(&ctx, t) == 0);
+            zvp_fb_tick(&ctx, t);
+            zvp_fb_tick(&ctx, t);             /* 第 1 张 */
+            fb_test_shoot_one(&ctx, &t);
+            assert(ctx.shots_done == 1u);
+
+            /* 前 limit - 1 次零位移 (shot 2..limit) 禁止重发且不断拍 */
+            for (uint32_t s = 2u; s <= limit; s++) {
+                t += 800u;
+                for (uint8_t k = 0u; k < rep; k++) {
+                    zvp_fb_tick(&ctx, t);
+                    assert(ctx.state == ZVP_FB_STATE_STEP_STOP_WAIT);
+                    t += ZVP_FB_STEP_GAP_MS;
+                    zvp_fb_tick(&ctx, t);
+                    if ((uint32_t)k + 1u < (uint32_t)rep) {
+                        assert(ctx.state == ZVP_FB_STATE_STEP_START);
+                    } else {
+                        assert(ctx.state == ZVP_FB_STATE_SETTLE);
+                    }
+                }
+                t += cfg.settle_ms;
+                zvp_fb_tick(&ctx, t);
+                assert(ctx.state == ZVP_FB_STATE_SHOOT_S1);
+                assert(ctx.auto_retry == 0u && ctx.auto_stall == (uint8_t)(s - 1u));
+                fb_test_shoot_one(&ctx, &t);
+                assert(ctx.shots_done == s);
+            }
+
+            /* 第 limit + 1 张尝试推进：累计满 stall_limit 次 (总脉冲 >= 16 枪) -> 干净收尾 */
+            t += 800u;
+            for (uint8_t k = 0u; k < rep; k++) {
+                zvp_fb_tick(&ctx, t);
+                assert(ctx.state == ZVP_FB_STATE_STEP_STOP_WAIT);
+                t += ZVP_FB_STEP_GAP_MS;
+                zvp_fb_tick(&ctx, t);
+            }
+            assert(ctx.state == ZVP_FB_STATE_SETTLE);
+            t += cfg.settle_ms;
+            zvp_fb_tick(&ctx, t);
+            assert(ctx.state == ZVP_FB_STATE_DONE && ctx.hit_limit);
+            assert(ctx.auto_stall == (uint8_t)limit && ctx.auto_retry == 0u);
+            assert(ctx.shots_done == (uint16_t)limit);
+            assert(strcmp(ctx.status_msg, "done (focus limit)") == 0);
+            assert(g_mock_fb.step_stop_calls == 0);
+            zvp_fb_ack_finished(&ctx);
+        }
+    }
+}
+#endif /* ZVP_FEAT_FOCUS_BRACKET */
+
+
+#if ZVP_FEAT_LUT
+static void test_lut_drawer_swipe_gates_and_keys(void)
+{
+    zvp_input_state_t st;
+    zvp_input_init(&st, ZVP_KEY_C1_DEFAULT);
+    assert(zvp_input_can_open_lut_drawer(&st));
+
+    /* 1. 触发区边界与门禁检查：y<56 (左上角快门浮窗区)、y>416 (Sony底栏)、x>48 均透传 */
+    assert(zvp_input_process_touch(&st, 10, 30, true) == ZVP_ACT_NONE);
+    assert(zvp_input_process_touch(&st, 10, 30, false) == ZVP_ACT_NONE);
+    assert(zvp_input_process_touch(&st, 10, 425, true) == ZVP_ACT_NONE);
+    assert(zvp_input_process_touch(&st, 10, 425, false) == ZVP_ACT_NONE);
+    assert(zvp_input_process_touch(&st, 60, 200, true) == ZVP_ACT_NONE);
+    assert(zvp_input_process_touch(&st, 60, 200, false) == ZVP_ACT_NONE);
+
+    /* 轻点触发区内部 (x=36) 后直接松手：取消监听并置 mini_suppress_release 防止释放漏穿透 */
+    assert(zvp_input_process_touch(&st, 36, 200, true) == ZVP_ACT_CONSUME_SYS);
+    assert(st.edge_watch_active);
+    assert(zvp_input_process_touch(&st, 36, 200, false) == ZVP_ACT_CONSUME_SYS);
+    assert(!st.edge_watch_active && !st.lut_drawer_open && st.mini_suppress_release);
+    st.mini_suppress_release = false;
+
+    /* 四种全局门禁均禁止左滑呼出：主菜单 / 回放 / 原厂菜单或Fn / 手势总开关关 */
+    st.menu_visible = true;
+    assert(!zvp_input_can_open_lut_drawer(&st));
+    assert(zvp_input_process_touch(&st, 10, 200, true) == (ZVP_ACT_TOUCH_DOWN | ZVP_ACT_CONSUME_SYS));
+    assert(zvp_input_process_touch(&st, 10, 200, false) == (ZVP_ACT_TOUCH_UP | ZVP_ACT_CONSUME_SYS));
+    st.menu_visible = false;
+
+    /* 调色盘激活时：y>155 不再进入左缘监听（透传调色盘或取景）；y∈[56,155] 仍允许左滑呼出并关闭调色盘 */
+    st.palette_active = true;
+    assert(zvp_input_can_open_lut_drawer(&st));
+    assert(zvp_input_process_touch(&st, 10, 200, true) == ZVP_ACT_NONE);
+    assert(!st.edge_watch_active);
+    assert(zvp_input_process_touch(&st, 10, 200, false) == ZVP_ACT_NONE);
+    assert(zvp_input_process_touch(&st, 16, 100, true) == ZVP_ACT_CONSUME_SYS);
+    assert(st.edge_watch_active);
+    assert(zvp_input_process_touch(&st, 60, 100, true) == (ZVP_ACT_OPEN_LUT_DRAWER | ZVP_ACT_CONSUME_SYS));
+    assert(st.lut_drawer_open && !st.palette_active);
+    assert(zvp_input_process_touch(&st, 60, 100, false) == ZVP_ACT_CONSUME_SYS);
+    zvp_input_set_lut_drawer_open(&st, false);
+
+    st.playback_active = true;
+    assert(!zvp_input_can_open_lut_drawer(&st));
+    assert(zvp_input_process_touch(&st, 10, 200, true) == ZVP_ACT_NONE);
+    assert(zvp_input_process_touch(&st, 10, 200, false) == ZVP_ACT_NONE);
+    st.playback_active = false;
+
+    st.native_ui_open = true;
+    assert(!zvp_input_can_open_lut_drawer(&st));
+    assert(zvp_input_process_touch(&st, 10, 200, true) == ZVP_ACT_NONE);
+    assert(zvp_input_process_touch(&st, 10, 200, false) == ZVP_ACT_NONE);
+    st.native_ui_open = false;
+
+    zvp_input_set_edge_swipe_enabled(&st, false);
+    assert(!zvp_input_can_open_lut_drawer(&st));
+    assert(zvp_input_process_touch(&st, 10, 200, true) == ZVP_ACT_NONE);
+    assert(zvp_input_process_touch(&st, 10, 200, false) == ZVP_ACT_NONE);
+    zvp_input_set_edge_swipe_enabled(&st, true);
+    assert(zvp_input_can_open_lut_drawer(&st));
+
+    /* 2. 纵向偏移过大(|dy|>=28)或反向左滑(dx<-12)主动放弃监听，不再误触发 */
+    assert(zvp_input_process_touch(&st, 40, 200, true) == ZVP_ACT_CONSUME_SYS);
+    assert(zvp_input_process_touch(&st, 52, 232, true) == ZVP_ACT_CONSUME_SYS);
+    assert(!st.edge_watch_active && st.edge_swipe_consumed_until_up && !st.lut_drawer_open);
+    assert(zvp_input_process_touch(&st, 90, 232, true) == ZVP_ACT_CONSUME_SYS);
+    assert(!st.lut_drawer_open);
+    assert(zvp_input_process_touch(&st, 90, 232, false) == ZVP_ACT_CONSUME_SYS);
+    assert(!st.edge_swipe_consumed_until_up && st.mini_suppress_release);
+    st.mini_suppress_release = false;
+
+    assert(zvp_input_process_touch(&st, 40, 200, true) == ZVP_ACT_CONSUME_SYS);
+    assert(zvp_input_process_touch(&st, 24, 200, true) == ZVP_ACT_CONSUME_SYS);
+    assert(!st.edge_watch_active && st.edge_swipe_consumed_until_up && !st.lut_drawer_open);
+    assert(zvp_input_process_touch(&st, 24, 200, false) == ZVP_ACT_CONSUME_SYS);
+    st.mini_suppress_release = false;
+
+    /* 3. 放宽后左缘起手(x=44)向右微弧滑入(dx=38, dy=20 -> dx>=36 && dx>|dy|)触发秒开，并吞掉至松手 */
+    assert(zvp_input_process_touch(&st, 44, 200, true) == ZVP_ACT_CONSUME_SYS);
+    uint32_t act = zvp_input_process_touch(&st, 82, 220, true);
+    assert(act == (ZVP_ACT_OPEN_LUT_DRAWER | ZVP_ACT_CONSUME_SYS));
+    assert(st.lut_drawer_open && zvp_input_has_active_overlay(&st));
+    assert(zvp_input_process_touch(&st, 110, 220, true) == ZVP_ACT_CONSUME_SYS);
+    assert(zvp_input_process_touch(&st, 110, 220, false) == ZVP_ACT_CONSUME_SYS);
+
+    /* 4. 抽屉开启期间：快门键 S1/S2 直通放行，滚轮与导航键接入抽屉 */
+    assert(zvp_input_process_key(&st, 0x15010020u, true, 1000u) == ZVP_ACT_NONE);
+    assert(zvp_input_process_key(&st, 0x15010030u, true, 1010u) == ZVP_ACT_NONE);
+    assert(zvp_input_process_key(&st, ZVP_KEY_RIGHT, true, 1020u) == (ZVP_ACT_NAV_RIGHT | ZVP_ACT_CONSUME_SYS));
+    assert(zvp_input_process_dial(&st, ZVP_KEY_DIAL_WHEEL, 1) == (ZVP_ACT_DIAL_NEXT | ZVP_ACT_CONSUME_SYS));
+    assert(zvp_input_process_dial(&st, ZVP_KEY_DIAL_WHEEL, -1) == (ZVP_ACT_DIAL_PREV | ZVP_ACT_CONSUME_SYS));
+
+    /* 5. 横向刻度尺激活时，从刻度区 (108..639, 338..378) 起手的左滑必须放行给 LVGL 调参，不可误关抽屉 */
+    zvp_input_set_lut_ruler_active(&st, true);
+    assert(zvp_input_process_touch(&st, 160, 355, true) == (ZVP_ACT_TOUCH_DOWN | ZVP_ACT_CONSUME_SYS));
+    assert(zvp_input_process_touch(&st, 115, 355, true) == (ZVP_ACT_TOUCH_MOVE | ZVP_ACT_CONSUME_SYS));
+    assert(st.lut_drawer_open);
+    assert(zvp_input_process_touch(&st, 115, 355, false) == (ZVP_ACT_TOUCH_UP | ZVP_ACT_CONSUME_SYS));
+    zvp_input_set_lut_ruler_active(&st, false);
+
+    /* 6. 抽屉内非刻度区域左滑 (dx <= -36) 关闭抽屉 */
+    assert(zvp_input_process_touch(&st, 260, 180, true) == (ZVP_ACT_TOUCH_DOWN | ZVP_ACT_CONSUME_SYS));
+    assert(zvp_input_process_touch(&st, 210, 182, true) == (ZVP_ACT_CLOSE_LUT_DRAWER | ZVP_ACT_CONSUME_SYS));
+    assert(!st.lut_drawer_open);
+    assert(zvp_input_process_touch(&st, 210, 182, false) == ZVP_ACT_CONSUME_SYS);
+
+    /* 7. 180° 翻转态镜像坐标左缘滑动（物理右缘 x=629 -> x=585 映射为逻辑 x=10 -> x=54） */
+    zvp_input_set_auto_flip(&st, true);
+    zvp_input_update_flip(&st, true);
+    assert(zvp_input_is_ui_rotated_180(&st));
+    assert(zvp_input_process_touch(&st, 629, 279, true) == ZVP_ACT_CONSUME_SYS);
+    assert(zvp_input_process_touch(&st, 585, 275, true) == (ZVP_ACT_OPEN_LUT_DRAWER | ZVP_ACT_CONSUME_SYS));
+    assert(st.lut_drawer_open);
+    assert(zvp_input_process_touch(&st, 585, 275, false) == ZVP_ACT_CONSUME_SYS);
+
+    /* MENU 键直接退出抽屉；电源键同步关闭抽屉并放行系统 */
+    assert(zvp_input_process_key(&st, ZVP_KEY_MENU, true, 1200u) == (ZVP_ACT_CLOSE_LUT_DRAWER | ZVP_ACT_CONSUME_SYS));
+    assert(!st.lut_drawer_open);
+    assert(zvp_input_process_key(&st, ZVP_KEY_MENU, false, 1210u) == ZVP_ACT_NONE);
+
+#if ZVP_FEAT_ZOOM_LEVER
+    /* 8. 变焦拨杆重映射 ZVP_ZOOM_FUNC_LUT_DRAWER（支持开关，回放/菜单打开时门禁生效） */
+    zvp_input_set_auto_flip(&st, false);
+    zvp_input_set_zoom_map(&st, ZVP_ZOOM_FUNC_LUT_DRAWER, ZVP_ZOOM_FUNC_STOCK);
+    assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_W, true, 1300u) == (ZVP_ACT_TOGGLE_LUT_DRAWER | ZVP_ACT_CONSUME_SYS));
+    assert(st.lut_drawer_open);
+    assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_W, false, 1350u) == ZVP_ACT_CONSUME_SYS);
+    assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_W, true, 1400u) == (ZVP_ACT_TOGGLE_LUT_DRAWER | ZVP_ACT_CONSUME_SYS));
+    assert(!st.lut_drawer_open);
+    assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_W, false, 1450u) == ZVP_ACT_CONSUME_SYS);
+
+    st.native_ui_open = true;
+    assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_W, true, 1500u) == ZVP_ACT_CONSUME_SYS);
+    assert(!st.lut_drawer_open);
+    assert(zvp_input_process_key(&st, ZVP_KEY_ZOOM_W, false, 1550u) == ZVP_ACT_CONSUME_SYS);
+    st.native_ui_open = false;
+#endif
+
+    /* C1 与独立抽屉互斥：抽屉打开时切换至主菜单自动清空抽屉状态；电源键关抽屉放行 */
+    zvp_input_set_lut_drawer_open(&st, true);
+    assert(st.lut_drawer_open && !st.menu_visible);
+    assert(zvp_input_process_key(&st, ZVP_KEY_POWER, true, 1600u) == ZVP_ACT_CLOSE_LUT_DRAWER);
+    assert(!st.lut_drawer_open);
+
+#if ZVP_FEAT_POSE_GUIDE
+    /* 9. 右缘内滑开关姿势引导：门禁、防误触取消、触发与 180° 翻转对称校验 */
+    assert(st.pose_edge_swipe_enabled && zvp_input_can_toggle_pose_edge(&st));
+
+    /* 关闭开关时完全透传，不进入监听 */
+    zvp_input_set_pose_edge_swipe_enabled(&st, false);
+    assert(!zvp_input_can_toggle_pose_edge(&st));
+    assert(zvp_input_process_touch(&st, 620, 200, true) == ZVP_ACT_NONE);
+    assert(!st.edge_watch_active);
+    assert(zvp_input_process_touch(&st, 560, 200, true) == ZVP_ACT_NONE);
+    assert(zvp_input_process_touch(&st, 560, 200, false) == ZVP_ACT_NONE);
+    zvp_input_set_pose_edge_swipe_enabled(&st, true);
+
+    /* 2x3 选姿弹窗打开 (extra_floats[6]) 或拨盘可见时禁止右缘误触发 */
+    zvp_input_set_extra_float(&st, 6u, true, 20, 50, 600, 328);
+    assert(!zvp_input_can_toggle_pose_edge(&st));
+    assert(zvp_input_process_touch(&st, 630, 200, true) == ZVP_ACT_NONE);
+    assert(zvp_input_process_touch(&st, 630, 200, false) == ZVP_ACT_NONE);
+    zvp_input_set_extra_float(&st, 6u, false, 20, 50, 600, 328);
+    assert(zvp_input_can_toggle_pose_edge(&st));
+
+    /* 纵向偏移过大 (|dy|>=28) 或反向右滑 (dx>12) 取消监听 */
+    assert(zvp_input_process_touch(&st, 610, 200, true) == ZVP_ACT_CONSUME_SYS);
+    assert(st.edge_watch_active && st.edge_watch_side == 1u);
+    assert(zvp_input_process_touch(&st, 600, 232, true) == ZVP_ACT_CONSUME_SYS);
+    assert(!st.edge_watch_active && st.edge_swipe_consumed_until_up);
+    assert(zvp_input_process_touch(&st, 550, 232, true) == ZVP_ACT_CONSUME_SYS);
+    assert(zvp_input_process_touch(&st, 550, 232, false) == ZVP_ACT_CONSUME_SYS);
+    st.mini_suppress_release = false;
+
+    assert(zvp_input_process_touch(&st, 600, 200, true) == ZVP_ACT_CONSUME_SYS);
+    assert(zvp_input_process_touch(&st, 616, 200, true) == ZVP_ACT_CONSUME_SYS);
+    assert(!st.edge_watch_active && st.edge_swipe_consumed_until_up);
+    assert(zvp_input_process_touch(&st, 616, 200, false) == ZVP_ACT_CONSUME_SYS);
+    st.mini_suppress_release = false;
+
+    /* 正常右缘起手 (x=615) 向内左滑 (dx=-40, dy=10 -> dx<=-36 && |dx|>|dy|) 触发开关姿势引导 */
+    assert(zvp_input_process_touch(&st, 615, 200, true) == ZVP_ACT_CONSUME_SYS);
+    assert(st.edge_watch_active && st.edge_watch_side == 1u);
+    assert(zvp_input_process_touch(&st, 575, 210, true) == (ZVP_ACT_TOGGLE_POSE_GUIDE | ZVP_ACT_CONSUME_SYS));
+    assert(!st.edge_watch_active && st.edge_swipe_consumed_until_up);
+    assert(zvp_input_process_touch(&st, 540, 210, true) == ZVP_ACT_CONSUME_SYS);
+    assert(zvp_input_process_touch(&st, 540, 210, false) == ZVP_ACT_CONSUME_SYS);
+    st.mini_suppress_release = false;
+
+    /* 180° 翻转态：物理左缘 x=10 -> x=54 映射为逻辑右缘 x=629 -> x=585，向内滑触发姿势引导 */
+    zvp_input_set_auto_flip(&st, true);
+    zvp_input_update_flip(&st, true);
+    assert(zvp_input_process_touch(&st, 10, 260, true) == ZVP_ACT_CONSUME_SYS);
+    assert(st.edge_watch_active && st.edge_watch_side == 1u);
+    assert(zvp_input_process_touch(&st, 54, 265, true) == (ZVP_ACT_TOGGLE_POSE_GUIDE | ZVP_ACT_CONSUME_SYS));
+    assert(zvp_input_process_touch(&st, 54, 265, false) == ZVP_ACT_CONSUME_SYS);
+#endif
+}
+#endif /* ZVP_FEAT_LUT */
+
+#if ZVP_FEAT_PB_FOCUS
+static void pbf_put16(uint8_t *p, uint16_t v)
+{
+    p[0] = (uint8_t)(v & 0xFFu);
+    p[1] = (uint8_t)(v >> 8);
+}
+
+static void pbf_put32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v & 0xFFu);
+    p[1] = (uint8_t)((v >> 8) & 0xFFu);
+    p[2] = (uint8_t)((v >> 16) & 0xFFu);
+    p[3] = (uint8_t)((v >> 24) & 0xFFu);
+}
+
+static void pbf_tiff_entry(uint8_t *p, uint16_t tag, uint16_t type, uint32_t count, uint32_t value)
+{
+    pbf_put16(p, tag);
+    pbf_put16(p + 2, type);
+    pbf_put32(p + 4, count);
+    pbf_put32(p + 8, value);
+}
+
+/* 构造 Sony MakerNote：SONY DSC 头 + TIFF IFD(0x2027/0x2037) */
+static size_t pbf_build_mn(uint8_t *b)
+{
+    memcpy(b, "SONY DSC \0\0\0", 12);
+    uint8_t *t = b + 12;
+    t[0] = 'I'; t[1] = 'I'; t[2] = 0x2A; t[3] = 0x00;
+    pbf_put32(t + 4, 8);
+
+    size_t ifd = 8;
+    pbf_put16(t + ifd, 2);
+    uint8_t *e1 = t + ifd + 2;
+    uint8_t *e2 = e1 + 12;
+    pbf_put32(e2 + 12, 0);   /* next IFD */
+
+    size_t data = ifd + 2u + 24u + 4u;   /* 38 */
+    pbf_tiff_entry(e1, 0x2027u, 3u, 4u, (uint32_t)data);
+    pbf_tiff_entry(e2, 0x2037u, 3u, 3u, (uint32_t)(data + 8u));
+
+    pbf_put16(t + data + 0u, 6000u);
+    pbf_put16(t + data + 2u, 4000u);
+    pbf_put16(t + data + 4u, 1500u);
+    pbf_put16(t + data + 6u, 1000u);
+    pbf_put16(t + data + 8u, 400u);
+    pbf_put16(t + data + 10u, 300u);
+    pbf_put16(t + data + 12u, 257u);
+    return 12u + data + 14u;
+}
+
+/* 构造 ZV-E10 风格的裸 IFD MakerNote：没有 II*\0 子 TIFF 头，
+ * 条目数据偏移相对【外层 EXIF TIFF 头】，因此必须知道 MakerNote 在 EXIF 内的偏移。 */
+static size_t pbf_build_mn_bare(uint8_t *mn, size_t mn_off, bool sony_prefix)
+{
+    size_t base = sony_prefix ? 12u : 0u;
+    if (sony_prefix) {
+        memcpy(mn, "SONY DSC \0\0\0", 12);
+    }
+    uint8_t *p = mn + base;
+    pbf_put16(p, 2);                        /* IFD 条目数 */
+    uint8_t *e1 = p + 2;
+    uint8_t *e2 = e1 + 12;
+    pbf_put32(e2 + 12, 0);                  /* next IFD */
+
+    size_t data_local = base + 2u + 24u + 4u;   /* 相对 MakerNote 起始 */
+    pbf_tiff_entry(e1, 0x2027u, 3u, 4u, (uint32_t)(mn_off + data_local));
+    pbf_tiff_entry(e2, 0x2037u, 3u, 3u, (uint32_t)(mn_off + data_local + 8u));
+
+    pbf_put16(mn + data_local + 0u, 6000u);
+    pbf_put16(mn + data_local + 2u, 4000u);
+    pbf_put16(mn + data_local + 4u, 1500u);
+    pbf_put16(mn + data_local + 6u, 1000u);
+    pbf_put16(mn + data_local + 8u, 400u);
+    pbf_put16(mn + data_local + 10u, 300u);
+    pbf_put16(mn + data_local + 12u, 257u);
+    return data_local + 14u;
+}
+
+/* 构造 EXIF TIFF：IFD0(Orientation/ExifIFD) + ExifIFD(PixelX/Y/MakerNote) */
+static size_t pbf_build_exif_core(uint8_t *b, const uint8_t *mn, size_t mn_len, size_t *out_mn_off)
+{
+    b[0] = 'I'; b[1] = 'I'; b[2] = 0x2A; b[3] = 0x00;
+    pbf_put32(b + 4, 8);
+
+    size_t ifd0 = 8;
+    pbf_put16(b + ifd0, 3);
+    uint8_t *e = b + ifd0 + 2;
+    size_t exif_ifd = ifd0 + 2u + 3u * 12u + 4u;   /* 50 */
+    pbf_tiff_entry(e + 0, 0x0112u, 3u, 1u, 1u);
+    pbf_tiff_entry(e + 12, 0x8769u, 4u, 1u, (uint32_t)exif_ifd);
+    pbf_tiff_entry(e + 24, 0x0100u, 4u, 1u, 6000u);
+    pbf_put32(b + ifd0 + 2u + 36u, 0);
+
+    pbf_put16(b + exif_ifd, 3);
+    uint8_t *f = b + exif_ifd + 2;
+    size_t mn_off = exif_ifd + 2u + 3u * 12u + 4u;   /* 92 */
+    pbf_tiff_entry(f + 0, 0xA002u, 4u, 1u, 6000u);
+    pbf_tiff_entry(f + 12, 0xA003u, 4u, 1u, 4000u);
+    pbf_tiff_entry(f + 24, 0x927Cu, 7u, (uint32_t)mn_len, (uint32_t)mn_off);
+    pbf_put32(b + exif_ifd + 2u + 36u, 0);
+
+    memcpy(b + mn_off, mn, mn_len);
+    if (out_mn_off) {
+        *out_mn_off = mn_off;
+    }
+    return mn_off + mn_len;
+}
+
+static size_t pbf_build_exif(uint8_t *b, const uint8_t *mn, size_t mn_len)
+{
+    return pbf_build_exif_core(b, mn, mn_len, NULL);
+}
+
+static size_t pbf_build_jpeg(uint8_t *b, const uint8_t *exif, size_t exif_len)
+{
+    size_t n = 0;
+    b[n++] = 0xFF; b[n++] = 0xD8;
+    b[n++] = 0xFF; b[n++] = 0xC0;
+    size_t lenpos = n;
+    n += 2;
+    b[n++] = 8;
+    b[n++] = 0x0F; b[n++] = 0xA0;   /* 4000 */
+    b[n++] = 0x17; b[n++] = 0x70;   /* 6000 */
+    b[n++] = 3;
+    for (int i = 0; i < 3; ++i) {
+        b[n++] = (uint8_t)(i + 1);
+        b[n++] = 0x11;
+        b[n++] = 0x00;
+    }
+    uint16_t seg = (uint16_t)(n - lenpos);
+    b[lenpos] = (uint8_t)(seg >> 8);
+    b[lenpos + 1] = (uint8_t)(seg & 0xFFu);
+
+    b[n++] = 0xFF; b[n++] = 0xE1;
+    size_t l2 = n;
+    n += 2;
+    memcpy(b + n, "Exif\0\0", 6);
+    n += 6;
+    memcpy(b + n, exif, exif_len);
+    n += exif_len;
+    uint16_t seg2 = (uint16_t)(n - l2);
+    b[l2] = (uint8_t)(seg2 >> 8);
+    b[l2 + 1] = (uint8_t)(seg2 & 0xFFu);
+
+    b[n++] = 0xFF; b[n++] = 0xD9;
+    return n;
+}
+
+static void test_pb_focus_makernote(void)
+{
+    uint8_t mn[256];
+    uint8_t exif[512];
+    uint8_t jpg[1024];
+    size_t mn_len = pbf_build_mn(mn);
+    size_t exif_len = pbf_build_exif(exif, mn, mn_len);
+    size_t jpg_len = pbf_build_jpeg(jpg, exif, exif_len);
+
+    zvp_pb_focus_info_t info;
+    assert(zvp_pb_focus_parse_jpeg(jpg, jpg_len, &info) == 0);
+    assert(info.valid);
+    assert(info.img_w == 6000 && info.img_h == 4000);
+    assert(info.ref_w == 6000 && info.ref_h == 4000);
+    assert(info.cx == 1500 && info.cy == 1000);
+    assert(info.fw == 400 && info.fh == 300);
+    assert(info.orientation == 1);
+
+    int x = 0, y = 0, w = 0, h = 0;
+    assert(zvp_pb_focus_map_screen(&info, 640, 480, &x, &y, &w, &h));
+    assert(x == 139 && y == 118 && w == 42 && h == 31);
+
+    /* 屏幕翻折 180°：矩形整体倒置 */
+    assert(zvp_pb_focus_map_screen_ex(&info, 640, 480, true, &x, &y, &w, &h));
+    assert(x == 459 && y == 331 && w == 42 && h == 31);
+
+    /* 竖拍：Orientation 6 需要交换显示宽高并旋转坐标 */
+    zvp_pb_focus_info_t rot = info;
+    rot.orientation = 6;
+    assert(zvp_pb_focus_map_screen(&rot, 640, 480, &x, &y, &w, &h));
+    assert(x == 388 && y == 104 && w == 24 && h == 32);
+    /* 竖拍框宽高比必须与原图一致：旧实现两轴用错分母会把框拉变形 */
+    assert((int64_t)w * rot.fw == (int64_t)h * rot.fh);
+
+    /* 竖拍 + 翻折 180° */
+    assert(zvp_pb_focus_map_screen_ex(&rot, 640, 480, true, &x, &y, &w, &h));
+    assert(x == 640 - 388 - 24 && y == 480 - 104 - 32 && w == 24 && h == 32);
+
+    /* 无 EXIF / 非 JPEG 必须安全失败 */
+    assert(zvp_pb_focus_parse_jpeg((const uint8_t *)"hello", 5u, &info) != 0);
+    assert(!info.valid);
+}
+
+/* 显示角 ↔ EXIF Orientation 的互转，以及 0/90/180/270 四档映射。
+ * 这两张表必须严格同源：map_screen() 用 Orientation 分支，
+ * 平台层日志与变化检测用角度，任何一张表改动都会让两者失配。 */
+static void test_pb_focus_display_deg(void)
+{
+    /* 1. Orientation → 角度 */
+    const uint8_t orients[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+    const int expect_deg[8] = { 0, 0, 180, 180, 270, 90, 90, 270 };
+    for (int i = 0; i < 8; ++i) {
+        assert(zvp_pb_focus_orient_to_deg(orients[i]) == expect_deg[i]);
+    }
+    assert(zvp_pb_focus_orient_to_deg(0) == 0);
+    assert(zvp_pb_focus_orient_to_deg(9) == 0);
+    assert(zvp_pb_focus_orient_to_deg(255) == 0);
+
+    /* 2. 角度 → Orientation，并对四个合法档位往返闭合 */
+    assert(zvp_pb_focus_deg_to_orient(0) == 1);
+    assert(zvp_pb_focus_deg_to_orient(90) == 6);
+    assert(zvp_pb_focus_deg_to_orient(180) == 3);
+    assert(zvp_pb_focus_deg_to_orient(270) == 8);
+    assert(zvp_pb_focus_deg_to_orient(360) == 1);
+    assert(zvp_pb_focus_deg_to_orient(720) == 1);
+    assert(zvp_pb_focus_deg_to_orient(-90) == 8);
+    assert(zvp_pb_focus_deg_to_orient(-180) == 3);
+    assert(zvp_pb_focus_deg_to_orient(-270) == 6);
+    /* 非 90 倍数就近归一到最近的 90° 档 */
+    assert(zvp_pb_focus_deg_to_orient(44) == 1);
+    assert(zvp_pb_focus_deg_to_orient(46) == 6);
+    assert(zvp_pb_focus_deg_to_orient(134) == 6);
+    assert(zvp_pb_focus_deg_to_orient(226) == 8);
+    assert(zvp_pb_focus_deg_to_orient(224) == 3);
+    assert(zvp_pb_focus_deg_to_orient(316) == 1);
+
+    const int degs[4] = { 0, 90, 180, 270 };
+    for (int i = 0; i < 4; ++i) {
+        uint8_t o = zvp_pb_focus_deg_to_orient(degs[i]);
+        assert(zvp_pb_focus_orient_to_deg(o) == degs[i]);
+    }
+
+    /* 3. 四档角度对应的屏幕矩形（同一份 6000x4000 对焦数据，640x480 屏幕）
+     *    - 0°   ：横向铺满，框 42x31
+     *    - 90°  ：竖向居中，框 24x32（宽高比与原图一致）
+     *    - 180° ：与 0° 的 rot180 结果完全重合
+     *    - 270° ：与 90° 镜像位置 */
+    uint8_t mn[256];
+    uint8_t exif[512];
+    uint8_t jpg[1024];
+    size_t mn_len = pbf_build_mn(mn);
+    size_t exif_len = pbf_build_exif(exif, mn, mn_len);
+    size_t jpg_len = pbf_build_jpeg(jpg, exif, exif_len);
+
+    zvp_pb_focus_info_t base;
+    assert(zvp_pb_focus_parse_jpeg(jpg, jpg_len, &base) == 0);
+
+    const int ex_x[4] = { 139, 388, 459, 228 };
+    const int ex_y[4] = { 118, 104, 331, 344 };
+    const int ex_w[4] = {  42,  24,  42,  24 };
+    const int ex_h[4] = {  31,  32,  31,  32 };
+
+    int x = 0, y = 0, w = 0, h = 0;
+    for (int i = 0; i < 4; ++i) {
+        zvp_pb_focus_info_t info = base;
+        info.orientation = zvp_pb_focus_deg_to_orient(degs[i]);
+        assert(zvp_pb_focus_map_screen(&info, 640, 480, &x, &y, &w, &h));
+        assert(x == ex_x[i] && y == ex_y[i] && w == ex_w[i] && h == ex_h[i]);
+        /* 框的显示宽高比必须跟随原图：横拍 w/h == fw/fh，竖拍轴交换后
+         * w/h == fh/fw。允许 5% 误差以覆盖整数截断。 */
+        bool swap = (info.orientation >= 5 && info.orientation <= 8);
+        int64_t lhs = swap ? ((int64_t)w * info.fw) : ((int64_t)w * info.fh);
+        int64_t rhs = swap ? ((int64_t)h * info.fh) : ((int64_t)h * info.fw);
+        int64_t diff = (lhs > rhs) ? (lhs - rhs) : (rhs - lhs);
+        assert(diff * 100 <= rhs * 5);
+    }
+
+    /* 4. 180° 与「0° + 整屏倒置」必须是同一个矩形（两条路径不得分叉） */
+    {
+        zvp_pb_focus_info_t info = base;
+        info.orientation = 1;
+        assert(zvp_pb_focus_map_screen_ex(&info, 640, 480, true, &x, &y, &w, &h));
+        assert(x == ex_x[2] && y == ex_y[2] && w == ex_w[2] && h == ex_h[2]);
+    }
+
+    /* 5. 90° 与 270° 必须落在屏幕的对角象限（互为 180° 镜像），不能重合 */
+    assert(ex_x[1] + ex_w[1] / 2 > 320 && ex_y[1] + ex_h[1] / 2 < 240);
+    assert(ex_x[3] + ex_w[3] / 2 < 320 && ex_y[3] + ex_h[3] / 2 > 240);
+}
+
+/* 无 0x2037（真机 frame=0x0）时的默认框必须随显示轴交换：
+ * 横拍 44x32，竖拍 32x44。旧实现竖拍仍画 44x32，等于给竖图套了个横框。 */
+static void test_pb_focus_default_frame_swap(void)
+{
+    uint8_t mn[256];
+    uint8_t exif[512];
+    uint8_t jpg[1024];
+    size_t mn_len = pbf_build_mn(mn);
+    size_t exif_len = pbf_build_exif(exif, mn, mn_len);
+    size_t jpg_len = pbf_build_jpeg(jpg, exif, exif_len);
+
+    zvp_pb_focus_info_t base;
+    assert(zvp_pb_focus_parse_jpeg(jpg, jpg_len, &base) == 0);
+
+    /* 模拟 ZV-E10 实拍：MakerNote 里没有 0x2037 */
+    zvp_pb_focus_info_t info = base;
+    info.fw = 0;
+    info.fh = 0;
+
+    const uint8_t orients[4] = { 1, 3, 6, 8 };
+    const int ex_x[4] = { 138, 458, 384, 224 };
+    const int ex_y[4] = { 117, 330,  98, 338 };
+    const int ex_w[4] = {  44,  44,  32,  32 };
+    const int ex_h[4] = {  32,  32,  44,  44 };
+
+    int x = 0, y = 0, w = 0, h = 0;
+    for (int i = 0; i < 4; ++i) {
+        zvp_pb_focus_info_t t = info;
+        t.orientation = orients[i];
+        assert(zvp_pb_focus_map_screen(&t, 640, 480, &x, &y, &w, &h));
+        assert(x == ex_x[i] && y == ex_y[i] && w == ex_w[i] && h == ex_h[i]);
+
+        bool swap = (orients[i] >= 5 && orients[i] <= 8);
+        if (swap) {
+            /* 竖拍必须是竖框 */
+            assert(h > w);
+            assert(w == ZVP_PB_FOCUS_DEF_FRAME_H && h == ZVP_PB_FOCUS_DEF_FRAME_W);
+        } else {
+            /* 横拍必须是横框 */
+            assert(w > h);
+            assert(w == ZVP_PB_FOCUS_DEF_FRAME_W && h == ZVP_PB_FOCUS_DEF_FRAME_H);
+        }
+    }
+
+    /* 有 0x2037 时仍按记录值缩放，不受默认尺寸交换影响 */
+    {
+        zvp_pb_focus_info_t t = base;
+        t.orientation = 6;
+        assert(zvp_pb_focus_map_screen(&t, 640, 480, &x, &y, &w, &h));
+        assert(w == 24 && h == 32);
+    }
+}
+
+/* 回放对焦框总开关：默认开启，关闭后所有对外接口必须立刻"无框"，
+ * 且 tick()/note_open() 短路（平台侧靠这两处跳过 SD 读头）。 */
+static void test_pb_focus_enabled_gate(void)
+{
+    /* 0. 显示判定的真值表：三个条件任一不成立都不能画框。
+     * 这条是「关掉开关就一定不画框」的唯一实现，平台侧 screen_rect()/
+     * is_active() 都复用它，所以这里压住等于压住整条链路。 */
+    assert(zvp_pb_focus_should_show(true, true, true));
+    assert(!zvp_pb_focus_should_show(false, true, true));   /* 开关关闭 */
+    assert(!zvp_pb_focus_should_show(true, false, true));   /* 没解析到对焦点 */
+    assert(!zvp_pb_focus_should_show(true, true, false));   /* 非单图预览 */
+    assert(!zvp_pb_focus_should_show(false, false, false));
+
+    /* 1. 默认必须是开启（首启无配置文件时的行为） */
+    zvp_pb_focus_set_enabled(true);
+    assert(zvp_pb_focus_is_enabled());
+
+    /* 2. 关闭后对外一律返回「无框」 */
+    zvp_pb_focus_set_enabled(false);
+    assert(!zvp_pb_focus_is_enabled());
+    assert(!zvp_pb_focus_is_active());
+    int x = 1, y = 2, w = 3, h = 4;
+    assert(!zvp_pb_focus_screen_rect(&x, &y, &w, &h));
+    /* 出参不得被写入（关闭状态下调用方拿到的仍是自己的初值） */
+    assert(x == 1 && y == 2 && w == 3 && h == 4);
+    assert(!zvp_pb_focus_tick(1000u));
+    assert(!zvp_pb_focus_tick(2000u));
+    /* 关闭期间记录打开事件也不应产生任何副作用（不读卡） */
+    zvp_pb_focus_note_open("A:\\DCIM\\100MSDCF\\DSC00001.JPG");
+    assert(!zvp_pb_focus_tick(3000u));
+
+    /* 3. 重新开启后恢复可用状态（开关可来回切，不粘滞） */
+    zvp_pb_focus_set_enabled(true);
+    assert(zvp_pb_focus_is_enabled());
+    zvp_pb_focus_reset();
+    assert(!zvp_pb_focus_is_active());
+}
+
+/* 持久化字段解析：v12 之前没有 pb_focus_enabled 字段，必须按默认「开启」，
+ * 不能因为读到 0（结构体 memset 后的残留）就把功能关掉。 */
+static void test_pb_focus_prefs_default(void)
+{
+    /* 旧版配置（文件更短，字段不存在）→ 无论残留值是什么都开启 */
+    assert(zvp_pb_focus_enabled_from_prefs(false, 0u));
+    assert(zvp_pb_focus_enabled_from_prefs(false, 1u));
+    assert(zvp_pb_focus_enabled_from_prefs(false, 0xFFu));
+
+    /* v12 配置：显式写入的值说了算 */
+    assert(zvp_pb_focus_enabled_from_prefs(true, 1u));
+    assert(zvp_pb_focus_enabled_from_prefs(true, 2u));   /* 非 0 一律按开启 */
+    assert(!zvp_pb_focus_enabled_from_prefs(true, 0u));
+}
+
+/* 相机备份区旋转字节 → 显示角索引。算法逐条照搬 libObj.so 0xe49750 的反汇编，
+ * 这里锁定全部分支，避免后续"顺手简化"改坏语义。 */static void test_pb_focus_live_rot_index(void)
+{
+    /* rotate_deg == 0 恒为 0 档，其余输入不影响 */
+    assert(zvp_pb_focus_live_rot_index(0, 0, 0, 0, 0) == 0);
+    assert(zvp_pb_focus_live_rot_index(2, 0, 1, 1, 0) == 0);
+
+    /* disp_deg == 0 直接返回 a = (1 - rotate_deg) & 3 */
+    assert(zvp_pb_focus_live_rot_index(1, 1, 0, 0, 2) == 0);
+    assert(zvp_pb_focus_live_rot_index(1, 2, 0, 0, 2) == 3);
+    assert(zvp_pb_focus_live_rot_index(1, 3, 0, 0, 2) == 2);
+
+    /* idx = (jpeg_deg + a) & 3；jpeg_deg 为 1/3 且 disp_orient != 2 时再 +2 */
+    assert(zvp_pb_focus_live_rot_index(1, 1, 1, 0, 2) == 1);
+    assert(zvp_pb_focus_live_rot_index(1, 1, 1, 0, 0) == 3);
+    assert(zvp_pb_focus_live_rot_index(2, 2, 1, 0, 2) == 1);
+    assert(zvp_pb_focus_live_rot_index(3, 1, 1, 0, 2) == 3);
+    assert(zvp_pb_focus_live_rot_index(3, 1, 1, 0, 1) == 1);
+
+    /* flag_1013 != 0 再叠加 270°（+3） */
+    assert(zvp_pb_focus_live_rot_index(1, 1, 1, 1, 2) == 0);
+    assert(zvp_pb_focus_live_rot_index(0, 2, 1, 1, 2) == 2);
+
+    /* 越界输入必须拒绝，由调用方回退到 EXIF 推导 */
+    assert(zvp_pb_focus_live_rot_index(0, 4, 0, 0, 0) == -1);
+    assert(zvp_pb_focus_live_rot_index(5, 0, 0, 0, 0) == -1);
+    assert(zvp_pb_focus_live_rot_index(255, 255, 255, 255, 255) == -1);
+}
+
+/* ZV-E10 实测形态：0x927C 是裸 IFD（无 II*\0 子 TIFF 头），
+ * 条目数据偏移相对外层 EXIF TIFF 头；另有 "SONY DSC \0\0\0" 前缀变体。 */
+static void test_pb_focus_bare_ifd_makernote(void)
+{
+    uint8_t mn[256];
+    uint8_t exif[512];
+    uint8_t jpg[1024];
+    zvp_pb_focus_info_t info;
+    size_t mn_off = 0u;
+
+    for (int variant = 0; variant < 2; ++variant) {
+        bool prefix = (variant == 1);
+        /* 第一遍只为求 MakerNote 在 EXIF 内的偏移（由 EXIF 结构决定） */
+        size_t mn_len = pbf_build_mn_bare(mn, 0u, prefix);
+        (void)pbf_build_exif_core(exif, mn, mn_len, &mn_off);
+        /* 第二遍用真实偏移重建：数据偏移 = mn_off + 局部偏移 */
+        mn_len = pbf_build_mn_bare(mn, mn_off, prefix);
+        size_t exif_len = pbf_build_exif(exif, mn, mn_len);
+        size_t jpg_len = pbf_build_jpeg(jpg, exif, exif_len);
+
+        memset(&info, 0, sizeof(info));
+        assert(zvp_pb_focus_parse_jpeg(jpg, jpg_len, &info) == 0);
+        assert(info.valid);
+        assert(info.img_w == 6000 && info.img_h == 4000);
+        assert(info.ref_w == 6000 && info.ref_h == 4000);
+        assert(info.cx == 1500 && info.cy == 1000);
+        assert(info.fw == 400 && info.fh == 300);
+        assert(info.orientation == 1);
+    }
+
+    /* 裸 IFD 但偏移写成 MakerNote 局部坐标（错误基准）时不能崩，也不能给出错误框 */
+    size_t mn_len = pbf_build_mn_bare(mn, 0u, false);
+    mn[0] = 0x00;   /* 条目数改成 0：无有效 IFD，应安全失败 */
+    mn[1] = 0x00;
+    size_t exif_len = pbf_build_exif(exif, mn, mn_len);
+    size_t jpg_len = pbf_build_jpeg(jpg, exif, exif_len);
+    memset(&info, 0, sizeof(info));
+    assert(zvp_pb_focus_parse_jpeg(jpg, jpg_len, &info) == -3);
+    assert(!info.valid);
+}
+
+static void test_pb_focus_path_filters_and_companion_raw(void)
+{
+    /* 1. Fsys 盘符路径兼容反斜杠与正斜杠（真机回放传入 A:\DCIM\...） */
+    assert(zvp_hal_is_fsys_drive_path("A:\\DCIM\\100MSDCF\\DSC00294.JPG"));
+    assert(zvp_hal_is_fsys_drive_path("B:/ZVP/LOOKS.ZPLOOK"));
+    assert(!zvp_hal_is_fsys_drive_path("/mnt/sd/DCIM/DSC00294.JPG"));
+    assert(!zvp_hal_is_fsys_drive_path("A:DSC00294.JPG"));
+    assert(!zvp_hal_is_fsys_drive_path("a:\\DCIM\\DSC00294.JPG"));
+    assert(!zvp_hal_is_fsys_drive_path(""));
+    assert(!zvp_hal_is_fsys_drive_path(NULL));
+
+    /* 2. 仅 DCIM 下的 JPG 视为照片；THMBNL 视频缩略图 JPG 直接清框；其余非媒体忽略 */
+    assert(zvp_pb_focus_classify_path("A:\\DCIM\\100MSDCF\\DSC00294.JPG") == ZVP_PBF_MEDIA_PHOTO_JPEG);
+    assert(zvp_pb_focus_classify_path("A:/dcim/101msdcf/img_0001.jpeg") == ZVP_PBF_MEDIA_PHOTO_JPEG);
+    assert(zvp_pb_focus_classify_path("A:\\DCIM\\100MSDCF\\THMBNL.JPG") == ZVP_PBF_MEDIA_PHOTO_JPEG);
+    assert(zvp_pb_focus_classify_path("A:\\PRIVATE\\M4ROOT\\THMBNL\\C0026T01.JPG") == ZVP_PBF_MEDIA_CLEAR);
+    assert(zvp_pb_focus_classify_path("A:/private/m4root/thmbnl/c0027t01.jpg") == ZVP_PBF_MEDIA_CLEAR);
+    assert(zvp_pb_focus_classify_path("A:\\DCIM\\100MSDCF\\DSC00294.ARW") == ZVP_PBF_MEDIA_CLEAR);
+    assert(zvp_pb_focus_classify_path("A:\\PRIVATE\\M4ROOT\\CLIP\\C0026.MP4") == ZVP_PBF_MEDIA_CLEAR);
+    assert(zvp_pb_focus_classify_path("A:\\DCIM_BAK\\DSC00294.JPG") == ZVP_PBF_MEDIA_IGNORE);
+    assert(zvp_pb_focus_classify_path("A:\\PRIVATE\\SONY\\CACHE.JPG") == ZVP_PBF_MEDIA_IGNORE);
+    assert(zvp_pb_focus_classify_path("/usr/share/avsystemsound/beeplist.txt") == ZVP_PBF_MEDIA_IGNORE);
+    assert(zvp_pb_focus_classify_path("") == ZVP_PBF_MEDIA_IGNORE);
+    assert(zvp_pb_focus_classify_path(NULL) == ZVP_PBF_MEDIA_IGNORE);
+
+    /* 3. RAW+JPEG 同名 .ARW 伴生文件不误清框；异名/异目录纯 RAW 或视频触发清框 */
+    assert(zvp_pb_focus_same_stem("A:\\DCIM\\100MSDCF\\DSC00294.JPG",
+                                  "A:\\DCIM\\100MSDCF\\DSC00294.ARW"));
+    assert(zvp_pb_focus_same_stem("A:/dcim/100msdcf/dsc00294.jpg",
+                                  "A:\\DCIM\\100MSDCF\\DSC00294.ARW"));
+    assert(!zvp_pb_focus_same_stem("A:\\DCIM\\100MSDCF\\DSC00294.JPG",
+                                   "A:\\DCIM\\100MSDCF\\DSC00295.ARW"));
+    assert(!zvp_pb_focus_same_stem("A:\\DCIM\\100MSDCF\\DSC00294.JPG",
+                                   "A:\\DCIM\\101MSDCF\\DSC00294.ARW"));
+
+    const char *cur = "A:\\DCIM\\100MSDCF\\DSC00294.JPG";
+    assert(zvp_pb_focus_is_companion_raw("A:\\DCIM\\100MSDCF\\DSC00294.ARW",
+                                         cur, NULL, false));
+    assert(zvp_pb_focus_is_companion_raw("A:\\DCIM\\100MSDCF\\DSC00294.ARW",
+                                         NULL, cur, false));
+    assert(!zvp_pb_focus_is_companion_raw("A:\\DCIM\\100MSDCF\\DSC00294.ARW",
+                                          NULL, cur, true));
+    assert(!zvp_pb_focus_is_companion_raw("A:\\DCIM\\100MSDCF\\DSC00295.ARW",
+                                          cur, cur, false));
+    assert(!zvp_pb_focus_is_companion_raw("A:\\DCIM\\101MSDCF\\DSC00294.ARW",
+                                          cur, cur, false));
+    assert(!zvp_pb_focus_is_companion_raw("A:\\PRIVATE\\M4ROOT\\THMBNL\\C0026T01.JPG",
+                                          cur, cur, false));
+    assert(!zvp_pb_focus_is_companion_raw("A:\\PRIVATE\\M4ROOT\\CLIP\\C0026.MP4",
+                                          cur, cur, false));
+}
+
+static void test_pb_focus_reopen_skip_and_remove_quiet(void)
+{
+    const char *jpg_a = "A:\\DCIM\\100MSDCF\\DSC00306.JPG";
+    const char *jpg_a_slash = "A:/dcim/100msdcf/dsc00306.jpg";
+    const char *jpg_b = "A:\\DCIM\\100MSDCF\\DSC00307.JPG";
+
+    /* 1. 同路径跳过重读：
+     * 已安装 0xe49750 Hook 且当前帧有效解析时，超过 REOPEN_MIN_MS 也必须跳过读卡。 */
+    assert(zvp_pb_focus_should_skip_reopen(true, true, jpg_a, jpg_a, 5000u, 1000u));
+    assert(zvp_pb_focus_should_skip_reopen(true, true, jpg_a_slash, jpg_a, 5000u, 1000u));
+    /* 未装 Hook 回退路径：250ms 内限流跳过，超过 250ms 允许重读拿旋转角。 */
+    assert(zvp_pb_focus_should_skip_reopen(false, true, jpg_a, jpg_a, 1100u, 1000u));
+    assert(!zvp_pb_focus_should_skip_reopen(false, true, jpg_a, jpg_a, 1300u, 1000u));
+    /* 上次解析失败（cur_valid == false）时，即使装了 Hook 也允许超过 250ms 后重试。 */
+    assert(zvp_pb_focus_should_skip_reopen(true, false, jpg_a, jpg_a, 1100u, 1000u));
+    assert(!zvp_pb_focus_should_skip_reopen(true, false, jpg_a, jpg_a, 1300u, 1000u));
+    /* 不同照片从不跳过。 */
+    assert(!zvp_pb_focus_should_skip_reopen(true, true, jpg_b, jpg_a, 1005u, 1000u));
+
+    /* 2. note_remove 取消待读 + 清当前激活框 + 300ms 删图静默窗： */
+    zvp_pbf_queue_t q;
+    zvp_pbf_queue_reset(&q);
+    char out_path[ZVP_PB_FOCUS_PATH_MAX];
+    char clear_path[ZVP_PB_FOCUS_PATH_MAX];
+    int out_mode = -1;
+    bool want_clear = false;
+    bool quiet_suppressed = false;
+    bool canceled = false;
+    bool cleared = false;
+
+    /* (a) 命中待读队列：立即取消待读并开启 300ms 静默窗 */
+    zvp_pbf_queue_note_open(&q, jpg_a, 0x10);
+    assert(zvp_pbf_queue_note_remove(&q, jpg_a_slash, 1000u, &canceled, &cleared));
+    assert(canceled && !cleared);
+    assert(q.remove_quiet_until_ms == 1000u + ZVP_PB_FOCUS_REMOVE_QUIET_MS);
+    assert(!zvp_pbf_queue_take(&q, 1050u, out_path, sizeof(out_path), &out_mode,
+                               &want_clear, clear_path, sizeof(clear_path),
+                               &quiet_suppressed));
+    assert(!quiet_suppressed);
+
+    /* (b) 先出队激活 jpg_a，再删 jpg_a，同时紧接着预打开 jpg_b：
+     * 必须优先立即放行清框（不受静默窗阻断），并把 jpg_b 暂缓到静默窗结束后再读。 */
+    zvp_pbf_queue_note_open(&q, jpg_a, 0x02);
+    assert(zvp_pbf_queue_take(&q, 1400u, out_path, sizeof(out_path), &out_mode,
+                              &want_clear, clear_path, sizeof(clear_path),
+                              &quiet_suppressed));
+    assert(!want_clear && out_mode == 0x02);
+
+    assert(zvp_pbf_queue_note_remove(&q, jpg_a, 2000u, &canceled, &cleared));
+    assert(!canceled && cleared);
+    zvp_pbf_queue_note_open(&q, jpg_b, 0x04);
+
+    assert(zvp_pbf_queue_take(&q, 2010u, out_path, sizeof(out_path), &out_mode,
+                              &want_clear, clear_path, sizeof(clear_path),
+                              &quiet_suppressed));
+    assert(want_clear);
+    assert(strcmp(clear_path, jpg_a) == 0);
+
+    /* 2050ms 处于 [2000, 2300) 静默窗内：阻止对 jpg_b 读卡 */
+    assert(!zvp_pbf_queue_take(&q, 2050u, out_path, sizeof(out_path), &out_mode,
+                               &want_clear, clear_path, sizeof(clear_path),
+                               &quiet_suppressed));
+    assert(quiet_suppressed);
+
+    /* 2300ms 静默窗期满：正常出队 jpg_b 并透传 open mode */
+    assert(zvp_pbf_queue_take(&q, 2300u, out_path, sizeof(out_path), &out_mode,
+                              &want_clear, clear_path, sizeof(clear_path),
+                              &quiet_suppressed));
+    assert(!want_clear && !quiet_suppressed && out_mode == 0x04);
+    assert(strcmp(out_path, jpg_b) == 0);
+
+    /* (c) 连续删除时再次命中待读，顺延静默窗 */
+    zvp_pbf_queue_note_open(&q, jpg_b, 0x08);
+    assert(zvp_pbf_queue_note_remove(&q, jpg_b, 2400u, &canceled, &cleared));
+    assert(canceled && cleared);
+    assert(q.remove_quiet_until_ms == 2400u + ZVP_PB_FOCUS_REMOVE_QUIET_MS);
+}
+#endif /* ZVP_FEAT_PB_FOCUS */
+
+/* ============================================================================
+ * 胶片模拟包围 (Film Simulation Bracketing) 单元测试
+ * ========================================================================== */
+#if ZVP_FEAT_FILM_BRACKET
+
+typedef struct mock_fbrk_hw {
+    int apply_calls;
+    int apply_slot_log[32];
+    int apply_rc;
+    int restore_calls;
+    int active_sel;
+    int current_slot;
+    int trigger_calls;
+    int s2_press_cnt;
+    int rel_cnt;
+    int trigger_rc;
+    bool shutter_pressed;
+    uint32_t write_seq;
+    uint32_t exp_seq;
+    uint32_t live_hits;
+    bool playback_open;
+    bool movie_recording;
+    bool fb_running;
+    char last_log[160];
+} mock_fbrk_hw_t;
+
+static mock_fbrk_hw_t g_mock_fbrk;
+
+static int mock_fbrk_apply(int sel)
+{
+    g_mock_fbrk.apply_calls++;
+    if (g_mock_fbrk.apply_rc != 0) {
+        int rc = g_mock_fbrk.apply_rc;
+        g_mock_fbrk.apply_rc = 0;
+        return rc;
+    }
+    if (g_mock_fbrk.apply_calls <= 32) {
+        g_mock_fbrk.apply_slot_log[g_mock_fbrk.apply_calls - 1] = sel;
+    }
+    g_mock_fbrk.current_slot = sel;
+    return 0;
+}
+
+static int mock_fbrk_restore(void)
+{
+    g_mock_fbrk.restore_calls++;
+    g_mock_fbrk.current_slot = g_mock_fbrk.active_sel;
+    return 0;
+}
+
+static int mock_fbrk_get_active(void)
+{
+    return g_mock_fbrk.active_sel;
+}
+
+static int mock_fbrk_trigger(bool s1_down, bool s2_down, bool is_release_edge)
+{
+    (void)s1_down;
+    g_mock_fbrk.trigger_calls++;
+    if (g_mock_fbrk.trigger_rc != 0) {
+        int rc = g_mock_fbrk.trigger_rc;
+        g_mock_fbrk.trigger_rc = 0;
+        return rc;
+    }
+    if (is_release_edge) {
+        g_mock_fbrk.rel_cnt++;
+        g_mock_fbrk.shutter_pressed = false;
+    } else if (s2_down) {
+        g_mock_fbrk.s2_press_cnt++;
+        g_mock_fbrk.shutter_pressed = true;
+    }
+    return 0;
+}
+
+static uint32_t mock_fbrk_write_seq(void) { return g_mock_fbrk.write_seq; }
+static uint32_t mock_fbrk_exp_seq(void)   { return g_mock_fbrk.exp_seq; }
+static uint32_t mock_fbrk_live_hits(void) { return g_mock_fbrk.live_hits; }
+static bool mock_fbrk_is_playback(void)   { return g_mock_fbrk.playback_open; }
+static bool mock_fbrk_is_recording(void)  { return g_mock_fbrk.movie_recording; }
+static bool mock_fbrk_is_fb_running(void) { return g_mock_fbrk.fb_running; }
+
+static void mock_fbrk_log(const char *msg)
+{
+    snprintf(g_mock_fbrk.last_log, sizeof(g_mock_fbrk.last_log), "%s", msg ? msg : "");
+}
+
+static void init_mock_fbrk_ops(zvp_fbrk_platform_ops_t *ops)
+{
+    memset(ops, 0, sizeof(*ops));
+    ops->apply_temp_slot          = mock_fbrk_apply;
+    ops->restore_active_slot      = mock_fbrk_restore;
+    ops->get_active_sel           = mock_fbrk_get_active;
+    ops->trigger_shutter          = mock_fbrk_trigger;
+    ops->get_write_still_seq      = mock_fbrk_write_seq;
+    ops->get_exposure_seq         = mock_fbrk_exp_seq;
+    ops->get_live_hits            = mock_fbrk_live_hits;
+    ops->is_playback_open         = mock_fbrk_is_playback;
+    ops->is_movie_recording       = mock_fbrk_is_recording;
+    ops->is_focus_bracket_running = mock_fbrk_is_fb_running;
+    ops->log_msg                  = mock_fbrk_log;
+}
+
+static void reset_mock_fbrk(void)
+{
+    memset(&g_mock_fbrk, 0, sizeof(g_mock_fbrk));
+    g_mock_fbrk.active_sel = 5;   /* 进入武装前的原始滤镜槽位 */
+    g_mock_fbrk.current_slot = 5;
+    g_mock_fbrk.write_seq = 100u;
+    g_mock_fbrk.exp_seq = 200u;
+    g_mock_fbrk.live_hits = 50u;
+}
+
+static void fbrk_test_arm_default(zvp_fbrk_ctx_t *ctx, uint64_t *now)
+{
+    zvp_fbrk_config_t cfg;
+    zvp_fbrk_default_config(&cfg); /* A=1 B=2 C=3 */
+    zvp_fbrk_set_config(ctx, &cfg);
+    int apply_before = g_mock_fbrk.apply_calls;
+    *now += 10u;
+    assert(zvp_fbrk_arm(ctx, *now) == 0);
+    assert(ctx->state == ZVP_FBRK_ARMED);
+    assert(ctx->saved_sel == 5);
+    assert(ctx->temp_slot_active);
+    assert(ctx->shots_total == 3u);
+    assert(ctx->progress == 0u);
+    assert(g_mock_fbrk.apply_calls == apply_before + 1);
+    if (apply_before < 32) {
+        assert(g_mock_fbrk.apply_slot_log[apply_before] == 1);
+    }
+    assert(g_mock_fbrk.current_slot == 1);
+}
+
+/* 从 SWITCH_WAIT 驱动一次完整的 BT 补拍（滤镜生效 -> 按下 -> 曝光受理 -> 释放 -> 写卡） */
+static void fbrk_test_run_bt_shot(zvp_fbrk_ctx_t *ctx, uint64_t *now)
+{
+    g_mock_fbrk.live_hits += ZVP_FBRK_SETTLE_FRAMES;
+    *now += 10u;
+    assert(zvp_fbrk_tick(ctx, *now, false));
+    assert(ctx->state == ZVP_FBRK_SHOOT_PRESS);
+
+    int press_before = g_mock_fbrk.s2_press_cnt;
+    *now += 10u;
+    (void)zvp_fbrk_tick(ctx, *now, false);
+    assert(ctx->state == ZVP_FBRK_SHOOT_WAIT_EXP);
+    assert(g_mock_fbrk.s2_press_cnt == press_before + 1);
+    assert(ctx->shutter_pressed);
+
+    g_mock_fbrk.exp_seq++;
+    *now += 10u;
+    (void)zvp_fbrk_tick(ctx, *now, false);
+    assert(ctx->state == ZVP_FBRK_SHOOT_RELEASE);
+
+    int rel_before = g_mock_fbrk.rel_cnt;
+    *now += ZVP_FBRK_S2_HOLD_MS;
+    (void)zvp_fbrk_tick(ctx, *now, false);
+    assert(ctx->state == ZVP_FBRK_WAIT_WRITE);
+    assert(g_mock_fbrk.rel_cnt == rel_before + 1);
+    assert(!ctx->shutter_pressed);
+
+    g_mock_fbrk.write_seq++;
+    *now += 10u;
+    (void)zvp_fbrk_tick(ctx, *now, false);
+}
+
+static void test_film_bracket_temp_slot_zero_flash_wear(void)
+{
+    reset_mock_lut_hw_and_disk();
+
+    zvp_lut_platform_ops_t ops;
+    init_default_lut_ops(&ops);
+
+    zvp_lut_ctx_t ctx;
+    zvp_lut_init(&ctx, &ops);
+    assert(zvp_lut_boot_activate(&ctx) == 0);
+    assert(ctx.num_slots == 68u);
+
+    /* 先持久化选中第 21 款，作为“进入武装前的原始滤镜” */
+    assert(zvp_lut_select_slot(&ctx, 21u, true, true) == 0);
+    assert(ctx.active_sel == 21u);
+    assert(ctx.hook_installed);
+    ctx.cfg_dirty = false;
+    g_mock_lut_cfg_disk_len = 0u; /* 清掉 select 写盘计数，之后任何写盘都算违规 */
+
+    uint32_t gen0 = g_mock_color_shm.generation;
+    uint8_t bank0 = g_mock_color_shm.active_bank;
+    int yap0 = g_mock_lut_yap_calls;
+    int dcv0 = g_mock_lut_dcv_calls;
+
+    /* 临时切到槽位 3：仅更新内存 SHM / 硬件参数，不改 active_sel、不置 cfg_dirty、不写盘 */
+    assert(zvp_lut_apply_temp_slot(&ctx, 3) == 0);
+    assert(ctx.active_sel == 21u);
+    assert(!ctx.cfg_dirty);
+    assert(g_mock_lut_cfg_disk_len == 0u);
+    assert(g_mock_color_shm.magic == ZVP_COLOR_MAGIC);
+    assert(g_mock_color_shm.mode == ZVP_COLOR_MODE_ACTIVE);
+    assert(g_mock_color_shm.generation == gen0 + 1u);
+    assert(g_mock_color_shm.active_bank == (uint8_t)(bank0 ^ 1u));
+    assert(ctx.last_apply_rc == 0);
+    assert((g_mock_lut_yap_calls + g_mock_lut_dcv_calls) >= (yap0 + dcv0));
+
+    /* live_hits 只读读取（magic 有效时返回 SHM 中的帧计数） */
+    g_mock_color_shm.live_hits = 7u;
+    assert(zvp_lut_get_live_hits(&ctx) == 7u);
+    g_mock_color_shm.magic = 0u;
+    assert(zvp_lut_get_live_hits(&ctx) == 0u);
+    g_mock_color_shm.magic = ZVP_COLOR_MAGIC;
+
+    /* 临时切到原厂 ST（槽位 0） */
+    uint32_t gen1 = g_mock_color_shm.generation;
+    assert(zvp_lut_apply_temp_slot(&ctx, 0) == 0);
+    assert(ctx.active_sel == 21u);
+    assert(!ctx.cfg_dirty);
+    assert(g_mock_lut_cfg_disk_len == 0u);
+    assert(g_mock_color_shm.mode == ZVP_COLOR_MODE_BYPASS || g_mock_color_shm.mode == ZVP_COLOR_MODE_ACTIVE);
+    (void)gen1;
+
+    /* 越界槽位拒绝，且不产生副作用 */
+    assert(zvp_lut_apply_temp_slot(&ctx, -1) == -EINVAL);
+    assert(zvp_lut_apply_temp_slot(&ctx, 999) == -EINVAL);
+    assert(ctx.active_sel == 21u);
+    assert(!ctx.cfg_dirty);
+
+    /* 恢复：直接按 active_sel(21) 刷回原状态，仍然零写盘 */
+    uint32_t gen2 = g_mock_color_shm.generation;
+    assert(zvp_lut_restore_active_slot(&ctx) == 0);
+    assert(ctx.active_sel == 21u);
+    assert(!ctx.cfg_dirty);
+    assert(g_mock_lut_cfg_disk_len == 0u);
+    assert(g_mock_color_shm.generation == gen2 + 1u);
+    assert(g_mock_color_shm.mode == ZVP_COLOR_MODE_ACTIVE);
+}
+
+static void test_film_bracket_three_shot_cycle_and_rearm(void)
+{
+    reset_mock_fbrk();
+
+    zvp_fbrk_platform_ops_t ops;
+    init_mock_fbrk_ops(&ops);
+    zvp_fbrk_ctx_t ctx;
+    zvp_fbrk_init(&ctx, &ops);
+
+    uint64_t now = 1000u;
+    fbrk_test_arm_default(&ctx, &now);
+
+    /* 物理快门第 1 张：先见 exposure_seq 递增 -> WAIT_FIRST_WRITE */
+    g_mock_fbrk.exp_seq++;
+    now += 10u;
+    (void)zvp_fbrk_tick(&ctx, now, false);
+    assert(ctx.state == ZVP_FBRK_WAIT_FIRST_WRITE);
+    assert(g_mock_fbrk.apply_calls == 1); /* 写卡完成前不得提前切槽 */
+
+    /* 写卡完成 -> progress=1，自动切至槽位 B(2) */
+    g_mock_fbrk.write_seq++;
+    now += 10u;
+    assert(zvp_fbrk_tick(&ctx, now, false));
+    assert(ctx.state == ZVP_FBRK_SWITCH_WAIT);
+    assert(ctx.progress == 1u);
+    assert(ctx.cur_slot_idx == 1u);
+    assert(g_mock_fbrk.apply_calls == 2);
+    assert(g_mock_fbrk.apply_slot_log[1] == 2);
+
+    /* 槽位 B 补拍 */
+    fbrk_test_run_bt_shot(&ctx, &now);
+    assert(ctx.progress == 2u);
+    assert(ctx.state == ZVP_FBRK_SWITCH_WAIT);
+    assert(ctx.cur_slot_idx == 2u);
+    assert(g_mock_fbrk.apply_calls == 3);
+    assert(g_mock_fbrk.apply_slot_log[2] == 3);
+
+    /* 槽位 C 补拍 -> 本组完成，自动切回槽位 A 并进入 REARM_WAIT */
+    fbrk_test_run_bt_shot(&ctx, &now);
+    assert(ctx.progress == 3u);
+    assert(ctx.state == ZVP_FBRK_REARM_WAIT);
+    assert(ctx.cur_slot_idx == 0u);
+    assert(g_mock_fbrk.apply_calls == 4);
+    assert(g_mock_fbrk.apply_slot_log[3] == 1);
+    assert(g_mock_fbrk.s2_press_cnt == 2);
+    assert(g_mock_fbrk.rel_cnt == 2);
+    assert(!ctx.shutter_pressed);
+    assert(g_mock_fbrk.restore_calls == 0);
+
+    /* 帧稳定后刷新基线，重新进入 ARMED，等待下一次物理快门 */
+    g_mock_fbrk.live_hits += ZVP_FBRK_SETTLE_FRAMES;
+    now += 10u;
+    assert(zvp_fbrk_tick(&ctx, now, false));
+    assert(ctx.state == ZVP_FBRK_ARMED);
+    assert(ctx.progress == 0u);
+    assert(ctx.base_write_seq == g_mock_fbrk.write_seq);
+    assert(ctx.base_exp_seq == g_mock_fbrk.exp_seq);
+    assert(ctx.saved_sel == 5);
+    assert(ctx.temp_slot_active);
+
+    /* 第二次物理快门无缝触发第二组（无需重新武装） */
+    g_mock_fbrk.write_seq++;
+    now += 10u;
+    assert(zvp_fbrk_tick(&ctx, now, false));
+    assert(ctx.state == ZVP_FBRK_SWITCH_WAIT);
+    assert(ctx.progress == 1u);
+    assert(g_mock_fbrk.apply_calls == 5);
+    assert(g_mock_fbrk.apply_slot_log[4] == 2);
+
+    fbrk_test_run_bt_shot(&ctx, &now);
+    assert(ctx.progress == 2u && ctx.state == ZVP_FBRK_SWITCH_WAIT);
+    fbrk_test_run_bt_shot(&ctx, &now);
+    assert(ctx.progress == 3u && ctx.state == ZVP_FBRK_REARM_WAIT);
+
+    g_mock_fbrk.live_hits += ZVP_FBRK_SETTLE_FRAMES;
+    now += 10u;
+    (void)zvp_fbrk_tick(&ctx, now, false);
+    assert(ctx.state == ZVP_FBRK_ARMED);
+    assert(g_mock_fbrk.s2_press_cnt == 4);
+    assert(g_mock_fbrk.rel_cnt == 4);
+    assert(g_mock_fbrk.restore_calls == 0);
+}
+
+static void test_film_bracket_two_shot_mode(void)
+{
+    reset_mock_fbrk();
+
+    zvp_fbrk_platform_ops_t ops;
+    init_mock_fbrk_ops(&ops);
+    zvp_fbrk_ctx_t ctx;
+    zvp_fbrk_init(&ctx, &ops);
+
+    zvp_fbrk_config_t cfg = { 1, 2, ZVP_FBRK_SLOT_NONE };
+    zvp_fbrk_set_config(&ctx, &cfg);
+    assert(zvp_fbrk_slot_for_stage(&ctx, 2u) == ZVP_FBRK_SLOT_NONE);
+
+    uint64_t now = 2000u;
+    now += 10u;
+    assert(zvp_fbrk_arm(&ctx, now) == 0);
+    assert(ctx.shots_total == 2u);
+    assert(g_mock_fbrk.apply_slot_log[0] == 1);
+
+    /* 物理快门首张写卡 -> 切槽 B */
+    g_mock_fbrk.write_seq++;
+    now += 10u;
+    (void)zvp_fbrk_tick(&ctx, now, false);
+    assert(ctx.state == ZVP_FBRK_SWITCH_WAIT);
+    assert(ctx.progress == 1u);
+    assert(g_mock_fbrk.apply_slot_log[1] == 2);
+
+    /* 仅补拍 1 张即完成整组，直接切回 A */
+    fbrk_test_run_bt_shot(&ctx, &now);
+    assert(ctx.progress == 2u);
+    assert(ctx.state == ZVP_FBRK_REARM_WAIT);
+    assert(g_mock_fbrk.apply_calls == 3);
+    assert(g_mock_fbrk.apply_slot_log[2] == 1);
+    assert(g_mock_fbrk.s2_press_cnt == 1);
+    assert(g_mock_fbrk.rel_cnt == 1);
+
+    g_mock_fbrk.live_hits += ZVP_FBRK_SETTLE_FRAMES;
+    now += 10u;
+    (void)zvp_fbrk_tick(&ctx, now, false);
+    assert(ctx.state == ZVP_FBRK_ARMED);
+    assert(ctx.progress == 0u);
+    assert(g_mock_fbrk.s2_press_cnt == 1);
+}
+
+static void test_film_bracket_cancel_playback_recording(void)
+{
+    reset_mock_fbrk();
+
+    zvp_fbrk_platform_ops_t ops;
+    init_mock_fbrk_ops(&ops);
+    zvp_fbrk_ctx_t ctx;
+    zvp_fbrk_init(&ctx, &ops);
+
+    uint64_t now = 3000u;
+
+    /* (a) BT 快门已按下时中途取消：必须释放快门、恢复原滤镜、回 IDLE */
+    fbrk_test_arm_default(&ctx, &now);
+    g_mock_fbrk.write_seq++;
+    now += 10u;
+    (void)zvp_fbrk_tick(&ctx, now, false);
+    assert(ctx.state == ZVP_FBRK_SWITCH_WAIT);
+    g_mock_fbrk.live_hits += ZVP_FBRK_SETTLE_FRAMES;
+    now += 10u;
+    (void)zvp_fbrk_tick(&ctx, now, false);
+    assert(ctx.state == ZVP_FBRK_SHOOT_PRESS);
+    now += 10u;
+    (void)zvp_fbrk_tick(&ctx, now, false);
+    assert(ctx.state == ZVP_FBRK_SHOOT_WAIT_EXP);
+    assert(ctx.shutter_pressed);
+    assert(g_mock_fbrk.shutter_pressed);
+
+    assert(zvp_fbrk_cancel(&ctx, ZVP_FBRK_ERR_USER_CANCEL) == 0);
+    assert(ctx.state == ZVP_FBRK_IDLE);
+    assert(!ctx.shutter_pressed);
+    assert(!g_mock_fbrk.shutter_pressed);
+    assert(g_mock_fbrk.rel_cnt == 1);
+    assert(g_mock_fbrk.restore_calls == 1);
+    assert(g_mock_fbrk.current_slot == g_mock_fbrk.active_sel);
+    assert(ctx.saved_sel == 5);
+    assert(!ctx.temp_slot_active);
+    assert(ctx.last_err == ZVP_FBRK_ERR_USER_CANCEL);
+    assert(!zvp_fbrk_is_active(&ctx));
+    assert(!zvp_fbrk_tick(&ctx, now + 100u, false)); /* 取消后 tick 为无操作 */
+
+    /* (b) 武装态进入回放：自动取消并恢复 */
+    now += 200u;
+    fbrk_test_arm_default(&ctx, &now);
+    int restore_before = g_mock_fbrk.restore_calls;
+    g_mock_fbrk.playback_open = true;
+    now += 10u;
+    assert(zvp_fbrk_tick(&ctx, now, false));
+    assert(ctx.state == ZVP_FBRK_IDLE);
+    assert(ctx.last_err == ZVP_FBRK_ERR_PLAYBACK_ENTER);
+    assert(!ctx.temp_slot_active);
+    assert(g_mock_fbrk.restore_calls == restore_before + 1);
+    assert(g_mock_fbrk.current_slot == g_mock_fbrk.active_sel);
+    g_mock_fbrk.playback_open = false;
+
+    /* (c) 补拍切槽期间开始录像：立即取消（快门尚未按下，无需释放） */
+    now += 200u;
+    fbrk_test_arm_default(&ctx, &now);
+    g_mock_fbrk.write_seq++;
+    now += 10u;
+    (void)zvp_fbrk_tick(&ctx, now, false);
+    assert(ctx.state == ZVP_FBRK_SWITCH_WAIT);
+    restore_before = g_mock_fbrk.restore_calls;
+    int rel_before = g_mock_fbrk.rel_cnt;
+    g_mock_fbrk.movie_recording = true;
+    now += 10u;
+    assert(zvp_fbrk_tick(&ctx, now, false));
+    assert(ctx.state == ZVP_FBRK_IDLE);
+    assert(ctx.last_err == ZVP_FBRK_ERR_RECORDING_START);
+    assert(g_mock_fbrk.restore_calls == restore_before + 1);
+    assert(g_mock_fbrk.rel_cnt == rel_before);
+    g_mock_fbrk.movie_recording = false;
+
+    /* (d) 打开 C1 主菜单（menu_open=true）：立即取消并恢复 */
+    now += 200u;
+    fbrk_test_arm_default(&ctx, &now);
+    restore_before = g_mock_fbrk.restore_calls;
+    now += 10u;
+    assert(zvp_fbrk_tick(&ctx, now, true));
+    assert(ctx.state == ZVP_FBRK_IDLE);
+    assert(ctx.last_err == ZVP_FBRK_ERR_MENU_OPEN);
+    assert(g_mock_fbrk.restore_calls == restore_before + 1);
+    assert(g_mock_fbrk.current_slot == g_mock_fbrk.active_sel);
+}
+
+static void test_film_bracket_timeouts_and_faults(void)
+{
+    reset_mock_fbrk();
+
+    zvp_fbrk_platform_ops_t ops;
+    init_mock_fbrk_ops(&ops);
+    zvp_fbrk_ctx_t ctx;
+    zvp_fbrk_init(&ctx, &ops);
+
+    uint64_t now = 4000u;
+
+    /* (a) 曝光受理超时（BT S2 已按下但 exposure_seq 不递增） */
+    fbrk_test_arm_default(&ctx, &now);
+    g_mock_fbrk.write_seq++;
+    now += 10u;
+    (void)zvp_fbrk_tick(&ctx, now, false);
+    g_mock_fbrk.live_hits += ZVP_FBRK_SETTLE_FRAMES;
+    now += 10u;
+    (void)zvp_fbrk_tick(&ctx, now, false);
+    assert(ctx.state == ZVP_FBRK_SHOOT_PRESS);
+    now += 10u;
+    (void)zvp_fbrk_tick(&ctx, now, false);
+    assert(ctx.state == ZVP_FBRK_SHOOT_WAIT_EXP);
+    assert(ctx.shutter_pressed);
+    int restore_before = g_mock_fbrk.restore_calls;
+    int rel_before = g_mock_fbrk.rel_cnt;
+    now = ctx.state_enter_ms + ZVP_FBRK_EXP_TIMEOUT_MS;
+    assert(zvp_fbrk_tick(&ctx, now, false));
+    assert(ctx.state == ZVP_FBRK_IDLE);
+    assert(ctx.last_err == ZVP_FBRK_ERR_EXP_TIMEOUT);
+    assert(!ctx.shutter_pressed);
+    assert(!g_mock_fbrk.shutter_pressed);
+    assert(g_mock_fbrk.rel_cnt == rel_before + 1); /* 超时也必须释放 BT 快门 */
+    assert(g_mock_fbrk.restore_calls == restore_before + 1);
+    assert(g_mock_fbrk.current_slot == g_mock_fbrk.active_sel);
+
+    /* (b) 单张写卡超时（BT 补拍已释放但 write_still_seq 不递增） */
+    now += 200u;
+    fbrk_test_arm_default(&ctx, &now);
+    g_mock_fbrk.write_seq++;
+    now += 10u;
+    (void)zvp_fbrk_tick(&ctx, now, false);
+    g_mock_fbrk.live_hits += ZVP_FBRK_SETTLE_FRAMES;
+    now += 10u;
+    (void)zvp_fbrk_tick(&ctx, now, false);
+    now += 10u;
+    (void)zvp_fbrk_tick(&ctx, now, false);
+    g_mock_fbrk.exp_seq++;
+    now += 10u;
+    (void)zvp_fbrk_tick(&ctx, now, false);
+    now += ZVP_FBRK_S2_HOLD_MS;
+    (void)zvp_fbrk_tick(&ctx, now, false);
+    assert(ctx.state == ZVP_FBRK_WAIT_WRITE);
+    restore_before = g_mock_fbrk.restore_calls;
+    now = ctx.state_enter_ms + ZVP_FBRK_WRITE_TIMEOUT_MS;
+    assert(zvp_fbrk_tick(&ctx, now, false));
+    assert(ctx.state == ZVP_FBRK_IDLE);
+    assert(ctx.last_err == ZVP_FBRK_ERR_WRITE_TIMEOUT);
+    assert(g_mock_fbrk.restore_calls == restore_before + 1);
+
+    /* (c) 物理快门首张写卡超时 */
+    now += 200u;
+    fbrk_test_arm_default(&ctx, &now);
+    g_mock_fbrk.exp_seq++;
+    now += 10u;
+    (void)zvp_fbrk_tick(&ctx, now, false);
+    assert(ctx.state == ZVP_FBRK_WAIT_FIRST_WRITE);
+    restore_before = g_mock_fbrk.restore_calls;
+    now = ctx.state_enter_ms + ZVP_FBRK_WRITE_TIMEOUT_MS;
+    assert(zvp_fbrk_tick(&ctx, now, false));
+    assert(ctx.state == ZVP_FBRK_IDLE);
+    assert(ctx.last_err == ZVP_FBRK_ERR_FIRST_WRITE_TIMEOUT);
+    assert(g_mock_fbrk.restore_calls == restore_before + 1);
+
+    /* (d) BT 快门触发失败：取消并恢复，不残留按下态 */
+    now += 200u;
+    fbrk_test_arm_default(&ctx, &now);
+    g_mock_fbrk.write_seq++;
+    now += 10u;
+    (void)zvp_fbrk_tick(&ctx, now, false);
+    g_mock_fbrk.live_hits += ZVP_FBRK_SETTLE_FRAMES;
+    now += 10u;
+    (void)zvp_fbrk_tick(&ctx, now, false);
+    assert(ctx.state == ZVP_FBRK_SHOOT_PRESS);
+    restore_before = g_mock_fbrk.restore_calls;
+    rel_before = g_mock_fbrk.rel_cnt;
+    g_mock_fbrk.trigger_rc = -5;
+    now += 10u;
+    (void)zvp_fbrk_tick(&ctx, now, false);
+    assert(ctx.state == ZVP_FBRK_IDLE);
+    assert(ctx.last_err == ZVP_FBRK_ERR_SHUTTER_FAILED);
+    assert(!ctx.shutter_pressed);
+    assert(!g_mock_fbrk.shutter_pressed);
+    assert(g_mock_fbrk.rel_cnt == rel_before);
+    assert(g_mock_fbrk.restore_calls == restore_before + 1);
+}
+
+static void test_film_bracket_mutex_and_config(void)
+{
+    reset_mock_fbrk();
+
+    zvp_fbrk_platform_ops_t ops;
+    init_mock_fbrk_ops(&ops);
+    zvp_fbrk_ctx_t ctx;
+    zvp_fbrk_init(&ctx, &ops);
+
+    /* 默认配置与槽位归一化 */
+    zvp_fbrk_config_t def;
+    zvp_fbrk_default_config(&def);
+    assert(def.slot_a == 1 && def.slot_b == 2 && def.slot_c == 3);
+
+    zvp_fbrk_config_t bad = { 99, 99, 99 };
+    zvp_fbrk_sanitize_config(&bad, 57u);
+    assert(bad.slot_a == 0 && bad.slot_b == 1 && bad.slot_c == ZVP_FBRK_SLOT_NONE);
+
+    zvp_fbrk_config_t okc = { 5, 6, -1 };
+    zvp_fbrk_sanitize_config(&okc, 57u);
+    assert(okc.slot_a == 5 && okc.slot_b == 6 && okc.slot_c == ZVP_FBRK_SLOT_NONE);
+
+    uint64_t now = 5000u;
+
+    /* 与对焦包围互斥：对焦包围运行中禁止武装，且不触碰 LUT 临时切槽 */
+    g_mock_fbrk.fb_running = true;
+    assert(zvp_fbrk_arm(&ctx, now) == -EBUSY);
+    assert(ctx.state == ZVP_FBRK_IDLE);
+    assert(ctx.last_err == ZVP_FBRK_ERR_FB_RUNNING);
+    assert(g_mock_fbrk.apply_calls == 0);
+    assert(g_mock_fbrk.restore_calls == 0);
+    g_mock_fbrk.fb_running = false;
+
+    /* 回放/录像中禁止武装 */
+    g_mock_fbrk.playback_open = true;
+    assert(zvp_fbrk_arm(&ctx, now) == -EPERM);
+    assert(ctx.state == ZVP_FBRK_IDLE);
+    assert(ctx.last_err == ZVP_FBRK_ERR_IN_PLAYBACK);
+    g_mock_fbrk.playback_open = false;
+
+    g_mock_fbrk.movie_recording = true;
+    assert(zvp_fbrk_arm(&ctx, now) == -EPERM);
+    assert(ctx.state == ZVP_FBRK_IDLE);
+    assert(ctx.last_err == ZVP_FBRK_ERR_RECORDING);
+    g_mock_fbrk.movie_recording = false;
+    assert(g_mock_fbrk.apply_calls == 0);
+
+    /* 正常武装后重复武装返回 -EBUSY */
+    now += 10u;
+    assert(zvp_fbrk_arm(&ctx, now) == 0);
+    assert(zvp_fbrk_arm(&ctx, now + 10u) == -EBUSY);
+    assert(g_mock_fbrk.apply_calls == 1);
+    assert(zvp_fbrk_cancel(&ctx, ZVP_FBRK_ERR_USER_CANCEL) == 0);
+    assert(ctx.state == ZVP_FBRK_IDLE);
+}
+
+#endif /* ZVP_FEAT_FILM_BRACKET */
+
+static int g_mock_before_write_cb_calls = 0;
+static uint8_t g_mock_before_write_seen_mask = 0u;
+static zvp_zoom_bk_state_t *g_mock_before_write_state_ptr = NULL;
+
+static void mock_zoom_before_write_cb(void *user_data)
+{
+    (void)user_data;
+    g_mock_before_write_cb_calls++;
+    /* 回调必须在任何 backup_write 执行之前触发，以便 orig 先落盘 */
+    assert(g_mock_backup_write_count == 0);
+    if (g_mock_before_write_state_ptr) {
+        g_mock_before_write_seen_mask = g_mock_before_write_state_ptr->written_mask;
+    }
+}
+
+static void test_zoom_bk_dirty_mask_and_movie_key_protection(void)
+{
+    reset_mocks();
+    zvp_wifi5g_platform_ops_t ops = {
+        NULL, NULL, NULL, mock_backup_read, mock_backup_write
+    };
+
+    /* 初始化模拟相机原厂按键状态：C4={0x12,0x34}, FocusHold={0x56,0x78}, 物理MOVIE键={0x33,0x44} */
+    g_mock_bk_zoom_vals[0] = 0x12u;
+    g_mock_bk_zoom_vals[1] = 0x34u;
+    g_mock_bk_zoom_vals[2] = 0x56u;
+    g_mock_bk_zoom_vals[3] = 0x78u;
+    g_mock_bk_movie_vals[0] = 0x33u;
+    g_mock_bk_movie_vals[1] = 0x44u;
+
+    zvp_zoom_bk_state_t bk;
+    memset(&bk, 0, sizeof(bk));
+    bool dirty = false;
+
+    /* 1. W/T 为原厂默认或纯插件功能（虚拟模式拨盘 / 滤镜抽屉 / 安全快门 / 禁用）：Backup_write 严格为 0 */
+    static const zvp_zoom_func_t k_plugin_only[5] = {
+        ZVP_ZOOM_FUNC_STOCK, ZVP_ZOOM_FUNC_MODE_DIAL, ZVP_ZOOM_FUNC_LUT_DRAWER,
+        ZVP_ZOOM_FUNC_SAFETY_SHUTTER, ZVP_ZOOM_FUNC_DISABLE
+    };
+    for (int i = 0; i < 5; ++i) {
+        for (int j = 0; j < 5; ++j) {
+            g_mock_backup_read_count = 0;
+            g_mock_backup_write_count = 0;
+            g_mock_before_write_cb_calls = 0;
+            assert(zvp_zoom_sync_slots(&ops, k_plugin_only[i], k_plugin_only[j],
+                                       &bk, mock_zoom_before_write_cb, NULL, &dirty) == 0);
+            assert(!dirty && bk.written_mask == 0u);
+            assert(g_mock_backup_read_count == 0 && g_mock_backup_write_count == 0);
+            assert(g_mock_before_write_cb_calls == 0);
+            assert(g_mock_bk_movie_key_write_count == 0);
+        }
+    }
+
+    /* 2. 仅绑定单个原厂功能（W=白平衡, T=虚拟模式拨盘）：仅占槽 0 (C4)，槽 1 (FocusHold) 零读写，MOVIE 键零触碰 */
+    g_mock_backup_read_count = 0;
+    g_mock_backup_write_count = 0;
+    g_mock_before_write_cb_calls = 0;
+    g_mock_before_write_state_ptr = &bk;
+    assert(zvp_zoom_sync_slots(&ops, ZVP_ZOOM_FUNC_WB, ZVP_ZOOM_FUNC_MODE_DIAL,
+                               &bk, mock_zoom_before_write_cb, NULL, &dirty) == 0);
+    assert(dirty && bk.written_mask == 0x1u);
+    assert(bk.orig[0] == 0x12u && bk.orig[1] == 0x34u);
+    assert(g_mock_before_write_cb_calls == 1 && g_mock_before_write_seen_mask == 0x1u);
+    assert(g_mock_backup_read_count == 2 && g_mock_backup_write_count == 2);
+    assert(g_mock_bk_zoom_write_counts[0] == 1 && g_mock_bk_zoom_write_counts[1] == 1);
+    assert(g_mock_bk_zoom_write_counts[2] == 0 && g_mock_bk_zoom_write_counts[3] == 0);
+    assert(g_mock_bk_zoom_vals[0] == ZVP_CUST_FID_WB && g_mock_bk_zoom_vals[1] == ZVP_CUST_FID_WB);
+    assert(g_mock_bk_zoom_vals[2] == 0x56u && g_mock_bk_zoom_vals[3] == 0x78u);
+    assert(g_mock_bk_movie_key_write_count == 0);
+
+    /* 3a. 切回原厂默认 (STOCK, STOCK)：精确还原 {0x12, 0x34} 到 C4，FocusHold 保持 untouched，written_mask 清 0 */
+    g_mock_backup_read_count = 0;
+    g_mock_backup_write_count = 0;
+    assert(zvp_zoom_sync_slots(&ops, ZVP_ZOOM_FUNC_STOCK, ZVP_ZOOM_FUNC_STOCK,
+                               &bk, mock_zoom_before_write_cb, NULL, &dirty) == 0);
+    assert(dirty && bk.written_mask == 0u);
+    assert(bk.orig[0] == 0u && bk.orig[1] == 0u);
+    assert(g_mock_backup_read_count == 0 && g_mock_backup_write_count == 2);
+    assert(g_mock_bk_zoom_vals[0] == 0x12u && g_mock_bk_zoom_vals[1] == 0x34u);
+    assert(g_mock_bk_zoom_vals[2] == 0x56u && g_mock_bk_zoom_vals[3] == 0x78u);
+
+    /* 3b. 再次模拟冷启动执行同步 (STOCK, STOCK)：不再写回，Backup_write 严格为 0 */
+    g_mock_backup_read_count = 0;
+    g_mock_backup_write_count = 0;
+    assert(zvp_zoom_sync_slots(&ops, ZVP_ZOOM_FUNC_STOCK, ZVP_ZOOM_FUNC_STOCK,
+                               &bk, mock_zoom_before_write_cb, NULL, &dirty) == 0);
+    assert(!dirty && bk.written_mask == 0u);
+    assert(g_mock_backup_read_count == 0 && g_mock_backup_write_count == 0);
+
+    /* 3c. 双原厂功能同时占用再释放其中之一（ISO + WB -> STOCK + WB -> STOCK + STOCK） */
+    assert(zvp_zoom_sync_slots(&ops, ZVP_ZOOM_FUNC_ISO, ZVP_ZOOM_FUNC_WB,
+                               &bk, mock_zoom_before_write_cb, NULL, &dirty) == 0);
+    assert(bk.written_mask == 0x3u);
+    assert(bk.orig[0] == 0x12u && bk.orig[1] == 0x34u);
+    assert(bk.orig[2] == 0x56u && bk.orig[3] == 0x78u);
+    assert(g_mock_bk_zoom_vals[0] == ZVP_CUST_FID_ISO && g_mock_bk_zoom_vals[2] == ZVP_CUST_FID_WB);
+    /* 释放为仅 W=STOCK, T=WB：仅剩 1 槽 (C4) 承接 WB，槽 1 应精准归还原值 {0x56, 0x78} 并清 bit 1 */
+    assert(zvp_zoom_sync_slots(&ops, ZVP_ZOOM_FUNC_STOCK, ZVP_ZOOM_FUNC_WB,
+                               &bk, mock_zoom_before_write_cb, NULL, &dirty) == 0);
+    assert(dirty && bk.written_mask == 0x1u);
+    assert(g_mock_bk_zoom_vals[0] == ZVP_CUST_FID_WB && g_mock_bk_zoom_vals[1] == ZVP_CUST_FID_WB);
+    assert(g_mock_bk_zoom_vals[2] == 0x56u && g_mock_bk_zoom_vals[3] == 0x78u);
+
+    /* 4. 旧版 07512df (v8..v12) / cb51100 (v13) 遗留配置：即使带全 0 orig 与脏 mask，也必须强制清 0 零回写 */
+    const uint8_t dirty_zeros[4] = { 0u, 0u, 0u, 0u };
+    for (uint32_t old_ver = 8u; old_ver <= 13u; ++old_ver) {
+        zvp_zoom_load_bk_from_prefs_fields(old_ver, ZVP_ZOOM_BK_V2_MAGIC, 0x07u, dirty_zeros, &bk);
+        assert(bk.written_mask == 0u);
+    }
+    /* v14 但魔数错误同样不得信任 */
+    zvp_zoom_load_bk_from_prefs_fields(ZVP_ZOOM_BK_PREFS_V2_VERSION, 0x00u, 0x03u, dirty_zeros, &bk);
+    assert(bk.written_mask == 0u);
+    /* 加载旧配置后再同步默认 STOCK/STOCK 或安全恢复：绝不写回任何历史 0x00 */
+    g_mock_backup_write_count = 0;
+    assert(zvp_zoom_sync_slots(&ops, ZVP_ZOOM_FUNC_STOCK, ZVP_ZOOM_FUNC_STOCK,
+                               &bk, NULL, NULL, &dirty) == 0);
+    assert(zvp_recovery_restore_zoom_backup_vals(&ops, bk.written_mask, bk.orig) == 0);
+    assert(g_mock_backup_write_count == 0);
+    assert(g_mock_bk_movie_vals[0] == 0x33u && g_mock_bk_movie_vals[1] == 0x44u);
+    assert(g_mock_bk_movie_key_write_count == 0);
+
+    /* 5. v14 合法加载 + zvp_recovery_restore_zoom_backup_vals 仅还原 written_mask 置位槽 */
+    const uint8_t v2_orig[4] = { 0x11u, 0x22u, 0x56u, 0x78u };
+    zvp_zoom_load_bk_from_prefs_fields(ZVP_ZOOM_BK_PREFS_V2_VERSION, ZVP_ZOOM_BK_V2_MAGIC,
+                                       0x2u, v2_orig, &bk);
+    assert(bk.written_mask == 0x2u);
+    assert(bk.orig[0] == 0u && bk.orig[1] == 0u); /* bit 0 未置位不拷贝 */
+    assert(bk.orig[2] == 0x56u && bk.orig[3] == 0x78u);
+    g_mock_bk_zoom_vals[0] = 0xAAu;
+    g_mock_bk_zoom_vals[1] = 0xBBu;
+    g_mock_bk_zoom_vals[2] = ZVP_CUST_FID_WB;
+    g_mock_bk_zoom_vals[3] = ZVP_CUST_FID_WB;
+    g_mock_backup_write_count = 0;
+    assert(zvp_recovery_restore_zoom_backup_vals(&ops, bk.written_mask, bk.orig) == 0);
+    assert(g_mock_backup_write_count == 2);
+    assert(g_mock_bk_zoom_vals[0] == 0xAAu && g_mock_bk_zoom_vals[1] == 0xBBu); /* 未置位槽零写入 */
+    assert(g_mock_bk_zoom_vals[2] == 0x56u && g_mock_bk_zoom_vals[3] == 0x78u);
+    assert(g_mock_bk_movie_key_write_count == 0);
+}
+
+#if ZVP_FEAT_DOUBLE_EXP
+/* ============================================================================
+ * 双重曝光（Double Exposure）完整单测
+ * ========================================================================== */
+
+static void test_dexp_blend_math(void)
+{
+    const uint8_t vals[] = { 0u, 1u, 17u, 50u, 127u, 128u, 200u, 254u, 255u };
+    for (size_t i = 0; i < sizeof(vals); ++i) {
+        for (size_t j = 0; j < sizeof(vals); ++j) {
+            uint32_t a = vals[i], b = vals[j];
+            uint32_t screen = 255u - ((((255u - a) * (255u - b) + 128u) * 257u) >> 16);
+            uint32_t multiply = (((a * b + 128u) * 257u) >> 16);
+            uint32_t weighted = ((a * 166u + b * 90u + 128u) >> 8);
+            uint32_t average = ((a + b + 1u) >> 1);
+            uint32_t lighten = (a > b) ? a : b;
+            assert(zvp_dexp_blend_channel(vals[i], vals[j], ZVP_DEXP_BLEND_SCREEN) == (uint8_t)screen);
+            assert(zvp_dexp_blend_channel(vals[i], vals[j], ZVP_DEXP_BLEND_MULTIPLY) == (uint8_t)multiply);
+            assert(zvp_dexp_blend_channel(vals[i], vals[j], ZVP_DEXP_BLEND_WEIGHTED) == (uint8_t)weighted);
+            assert(zvp_dexp_blend_channel(vals[i], vals[j], ZVP_DEXP_BLEND_AVERAGE) == (uint8_t)average);
+            assert(zvp_dexp_blend_channel(vals[i], vals[j], ZVP_DEXP_BLEND_LIGHTEN) == (uint8_t)lighten);
+        }
+    }
+
+    /* 同尺寸快速通道：验证 5 种混合模式与逐通道公式逐字节一致 */
+    for (int m = 0; m < (int)ZVP_DEXP_BLEND_COUNT; ++m) {
+        uint8_t sa[4 * 3] = { 10u, 80u, 200u,  0u, 128u, 255u,  64u, 192u, 33u,  240u, 15u, 127u };
+        const uint8_t sb[4 * 3] = { 200u, 50u, 10u,  255u, 128u, 0u,  192u, 64u, 210u,  20u, 230u, 128u };
+        uint8_t exp[4 * 3];
+        for (int k = 0; k < 12; ++k) {
+            exp[k] = zvp_dexp_blend_channel(sa[k], sb[k], (zvp_dexp_blend_t)m);
+        }
+        zvp_dexp_blend_inplace(sa, 2, 2, sb, 2, 2, (zvp_dexp_blend_t)m);
+        assert(memcmp(sa, exp, sizeof(sa)) == 0);
+    }
+
+    /* 双线性重采样对齐：A 4x2 (全 100), B 2x1 ({10,20,30}, {200,100,50}) */
+    uint8_t a[4 * 2 * 3];
+    uint8_t b[1 * 2 * 3] = { 10u, 20u, 30u,  200u, 100u, 50u };
+    for (int i = 0; i < 4 * 2; ++i) {
+        a[i * 3 + 0] = 100u;
+        a[i * 3 + 1] = 100u;
+        a[i * 3 + 2] = 100u;
+    }
+    zvp_dexp_blend_inplace(a, 4, 2, b, 2, 1, ZVP_DEXP_BLEND_LIGHTEN);
+    /* x=0 -> B=(10,20,30) -> max=100; x=1 -> B R≈73 -> 100; x=2 -> B R≈137; x=3 -> B R=200 */
+    for (int y = 0; y < 2; ++y) {
+        const uint8_t *p0 = a + (y * 4 + 0) * 3;
+        const uint8_t *p1 = a + (y * 4 + 1) * 3;
+        const uint8_t *p2 = a + (y * 4 + 2) * 3;
+        const uint8_t *p3 = a + (y * 4 + 3) * 3;
+        assert(p0[0] == 100u && p0[1] == 100u && p0[2] == 100u);
+        assert(p1[0] == 100u);
+        assert(p2[0] >= 135u && p2[0] <= 138u);
+        assert(p3[0] == 200u && p3[1] == 100u && p3[2] == 100u);
+    }
+
+    /* 尺寸不匹配的 Screen/Average 输出尺寸恒为 A */
+    uint8_t a2[2 * 2 * 3];
+    uint8_t b2[3 * 1 * 3];
+    memset(a2, 80, sizeof(a2));
+    memset(b2, 160, sizeof(b2));
+    zvp_dexp_blend_inplace(a2, 2, 2, b2, 3, 1, ZVP_DEXP_BLEND_AVERAGE);
+    assert(a2[0] == 120u && a2[sizeof(a2) - 1] == 120u);
+
+    /* 1x1 / 非对称尺寸边界：dw=dh=1 与 sw=sh=1 均不得越界或跳过 */
+    uint8_t one_a[3] = { 10u, 20u, 30u };
+    uint8_t one_b[3] = { 150u, 60u, 90u };
+    zvp_dexp_blend_inplace(one_a, 1, 1, one_b, 1, 1, ZVP_DEXP_BLEND_AVERAGE);
+    assert(one_a[0] == 80u && one_a[1] == 40u && one_a[2] == 60u);
+
+    uint8_t b_3x4[3 * 4 * 3];
+    memset(b_3x4, 0, sizeof(b_3x4));
+    b_3x4[0] = 200u; b_3x4[1] = 50u; b_3x4[2] = 10u;
+    uint8_t one_a2[3] = { 10u, 20u, 30u };
+    zvp_dexp_blend_inplace(one_a2, 1, 1, b_3x4, 3, 4, ZVP_DEXP_BLEND_LIGHTEN);
+    assert(one_a2[0] == 200u && one_a2[1] == 50u && one_a2[2] == 30u);
+
+    uint8_t a_3x4[3 * 4 * 3];
+    memset(a_3x4, 0, sizeof(a_3x4));
+    uint8_t b_1x1[3] = { 60u, 120u, 240u };
+    zvp_dexp_blend_inplace(a_3x4, 3, 4, b_1x1, 1, 1, ZVP_DEXP_BLEND_AVERAGE);
+    for (size_t i = 0u; i < sizeof(a_3x4); ++i) {
+        assert(a_3x4[i] == b_1x1[i % 3u] / 2u);
+    }
+}
+
+static void test_dexp_ghost_orientation_and_alpha(void)
+{
+    /* 2x2: TL 红, TR 绿, BL 蓝, BR 白 */
+    const uint8_t rgb[2 * 2 * 3] = {
+        255, 0, 0,   0, 255, 0,
+        0, 0, 255,   255, 255, 255
+    };
+    uint32_t out[4 * 2];
+    assert(zvp_dexp_build_ghost_argb(rgb, 2, 2, 1, ZVP_DEXP_ALPHA_40_BYTE, out, 4, 2) == 0);
+    assert(out[0] == 0u && out[3] == 0u); /* 居中两侧透明 */
+    assert(out[1] == (((uint32_t)0x66u << 24) | 0xFF0000u)); /* TL 红 */
+    assert(out[2] == (((uint32_t)0x66u << 24) | 0x00FF00u)); /* TR 绿 */
+    assert(out[5] == (((uint32_t)0x66u << 24) | 0x0000FFu)); /* BL 蓝 */
+    assert(out[6] == (((uint32_t)0x66u << 24) | 0xFFFFFFu)); /* BR 白 */
+
+    /* 关闭透明度：全透明 */
+    assert(zvp_dexp_build_ghost_argb(rgb, 2, 2, 1, 0u, out, 4, 2) == 0);
+    for (int i = 0; i < 8; ++i) assert(out[i] == 0u);
+
+    /* Orientation=6 (90° CW): 2x1 源 -> 摆正后 1x2；源左红右绿，旋转后上绿下红 */
+    const uint8_t row[2 * 3] = { 255, 0, 0,  0, 255, 0 };
+    uint32_t rot[1 * 4];
+    assert(zvp_dexp_build_ghost_argb(row, 2, 1, 6, ZVP_DEXP_ALPHA_60_BYTE, rot, 1, 4) == 0);
+    /* fit: ow=1, oh=2 in 1x4 -> dh=2, dw=1, off_y=1（上下留透明） */
+    assert(rot[0] == 0u && rot[3] == 0u);
+    assert(rot[1] == (((uint32_t)0x99u << 24) | 0xFF0000u));
+    assert(rot[2] == (((uint32_t)0x99u << 24) | 0x00FF00u));
+}
+
+static void dexp_test_patch_exif_orientation(uint8_t *payload, size_t len, uint16_t orient)
+{
+    assert(len > 60u && memcmp(payload, "Exif\0\0", 6u) == 0);
+    bool le = (payload[6] == 'I');
+    assert(le);
+    uint8_t *t = payload + 6u;
+    uint32_t ifd0 = (uint32_t)t[4] | ((uint32_t)t[5] << 8) | ((uint32_t)t[6] << 16) | ((uint32_t)t[7] << 24);
+    uint16_t cnt = (uint16_t)(t[ifd0] | (t[ifd0 + 1] << 8));
+    for (uint16_t i = 0; i < cnt; ++i) {
+        uint8_t *e = t + ifd0 + 2u + i * 12u;
+        uint16_t tag = (uint16_t)(e[0] | (e[1] << 8));
+        if (tag == 0x0112u) {
+            e[8] = (uint8_t)(orient & 0xFFu);
+            e[9] = (uint8_t)(orient >> 8);
+            return;
+        }
+    }
+    assert(0);
+}
+
+static void test_dexp_jpeg_roundtrip_and_exif(void)
+{
+    const int w = 64, h = 48;
+    uint8_t *rgb = (uint8_t *)malloc((size_t)w * (size_t)h * 3u);
+    assert(rgb != NULL);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            uint8_t *p = rgb + ((size_t)y * (size_t)w + (size_t)x) * 3u;
+            p[0] = (uint8_t)(40 + x * 3);
+            p[1] = (uint8_t)(30 + y * 4);
+            p[2] = (uint8_t)(40 + x * 2);
+        }
+    }
+    uint8_t *exif = NULL;
+    size_t exif_len = 0u;
+    assert(zvp_dexp_exif_build_app1(NULL, 0u, (uint32_t)w, (uint32_t)h,
+                                    "OLD-SOFT", &exif, &exif_len) == 0);
+    assert(exif && exif_len > 32u);
+    dexp_test_patch_exif_orientation(exif, exif_len, 6u);
+    zvp_dexp_exif_info_t info;
+    assert(zvp_dexp_exif_parse_info(exif, exif_len, &info) == 0);
+    assert(info.image_width == (uint32_t)w && info.image_length == (uint32_t)h);
+    assert(info.pixel_x_dimension == (uint32_t)w && info.pixel_y_dimension == (uint32_t)h);
+    assert(info.orientation == 6u && info.has_orientation);
+    assert(strcmp(info.software, "OLD-SOFT") == 0);
+
+    /* 克隆 EXIF：更新尺寸与 Software，保留 Orientation=6 */
+    uint8_t *exif2 = NULL;
+    size_t exif2_len = 0u;
+    assert(zvp_dexp_exif_build_app1(exif, exif_len, 128u, 96u,
+                                    ZVP_DEXP_SOFTWARE_TAG, &exif2, &exif2_len) == 0);
+    assert(zvp_dexp_exif_parse_info(exif2, exif2_len, &info) == 0);
+    assert(info.image_width == 128u && info.image_length == 96u);
+    assert(info.pixel_x_dimension == 128u && info.pixel_y_dimension == 96u);
+    assert(info.orientation == 6u);
+    assert(strcmp(info.software, ZVP_DEXP_SOFTWARE_TAG) == 0);
+
+    /* 基线 JPEG 编码 -> 解析 -> 解码闭环 */
+    uint8_t *jpg = NULL;
+    size_t jpg_len = 0u;
+    assert(zvp_dexp_encode_jpeg(rgb, w, h, 90, 420, exif2, exif2_len, &jpg, &jpg_len) == 0);
+    assert(jpg && jpg_len > 200u);
+    assert(jpg[0] == 0xFFu && jpg[1] == 0xD8u);
+    assert(jpg[jpg_len - 2u] == 0xFFu && jpg[jpg_len - 1u] == 0xD9u);
+
+    zvp_dexp_jpeg_meta_t meta;
+    assert(zvp_dexp_parse_jpeg_meta(jpg, jpg_len, &meta) == 0);
+    assert(meta.width == w && meta.height == h);
+    assert(meta.has_app1 && meta.app1_len > 32u);
+    assert(meta.orientation == 6u);
+    assert(!meta.has_preview);
+
+    uint8_t *dec = NULL;
+    int dw = 0, dh = 0;
+    assert(zvp_dexp_decode_jpeg_rgb(jpg, jpg_len, 0, &dec, &dw, &dh) == 0);
+    assert(dw == w && dh == h);
+    int max_err = 0;
+    for (int i = 0; i < w * h * 3; ++i) {
+        int diff = (int)dec[i] - (int)rgb[i];
+        if (diff < 0) diff = -diff;
+        if (diff > max_err) max_err = diff;
+    }
+    assert(max_err <= 12); /* 快速 32-bit Loeffler FDCT + YUV420 色度抽样 + 量化容差 */
+
+    /* 422 模式也能编码/解码 */
+    uint8_t *jpg422 = NULL;
+    size_t jpg422_len = 0u;
+    assert(zvp_dexp_encode_jpeg(rgb, w, h, 90, 422, NULL, 0u, &jpg422, &jpg422_len) == 0);
+    uint8_t *dec422 = NULL;
+    int dw422 = 0, dh422 = 0;
+    assert(zvp_dexp_decode_jpeg_rgb(jpg422, jpg422_len, 0, &dec422, &dw422, &dh422) == 0);
+    assert(dw422 == w && dh422 == h);
+
+    /* 内嵌预览（尾部追加 SOI/EOI）提取 */
+    const int pw = 320, ph = 240;
+    uint8_t *prgb = (uint8_t *)malloc((size_t)pw * (size_t)ph * 3u);
+    assert(prgb != NULL);
+    for (int y = 0; y < ph; ++y) {
+        for (int x = 0; x < pw; ++x) {
+            uint8_t *p = prgb + ((size_t)y * (size_t)pw + (size_t)x) * 3u;
+            p[0] = (uint8_t)(x / 2);
+            p[1] = (uint8_t)(y / 2);
+            p[2] = 128u;
+        }
+    }
+    uint8_t *pjpg = NULL;
+    size_t pjpg_len = 0u;
+    assert(zvp_dexp_encode_jpeg(prgb, pw, ph, 85, 420, NULL, 0u, &pjpg, &pjpg_len) == 0);
+    uint8_t *combined = (uint8_t *)malloc(jpg_len + pjpg_len);
+    assert(combined != NULL);
+    memcpy(combined, jpg, jpg_len);
+    memcpy(combined + jpg_len, pjpg, pjpg_len);
+    size_t combined_len = jpg_len + pjpg_len;
+    assert(zvp_dexp_parse_jpeg_meta(combined, combined_len, &meta) == 0);
+    assert(meta.has_preview);
+    assert(meta.preview_offset == jpg_len);
+    assert(meta.preview_len == pjpg_len);
+    assert(meta.preview_w == pw && meta.preview_h == ph);
+    const uint8_t *pp = NULL;
+    size_t plen = 0u;
+    uint16_t mw = 0, mh = 0;
+    assert(zvp_dexp_extract_embedded_preview(combined, combined_len, &pp, &plen, &mw, &mh) == 0);
+    assert(pp == combined + jpg_len && plen == pjpg_len && mw == pw && mh == ph);
+
+    /* 构造 APP2/MPF 指向尾部预览：优先按 MPF 解析 */
+    size_t mpf_entries_off = 8u + 2u + 12u + 4u; /* TIFF hdr + IFD0(count1+entry)+next */
+    size_t mpf_tiff_len = mpf_entries_off + 32u;
+    size_t mpf_payload_len = 4u + mpf_tiff_len; /* "MPF\0" + TIFF */
+    size_t app2_total = 2u + 2u + mpf_payload_len; /* marker + len + payload */
+    size_t new_main_len = jpg_len + app2_total; /* SOI + APP2 + rest */
+    size_t mpf_base_in_file = 2u + 4u; /* SOI(2) + FF E2 + len(2) => "MPF\0" offset */
+    size_t preview_off_from_mpf = new_main_len - mpf_base_in_file;
+    uint8_t *mpf_payload = (uint8_t *)calloc(1u, mpf_payload_len);
+    assert(mpf_payload != NULL);
+    memcpy(mpf_payload, "MPF\0", 4u);
+    uint8_t *mt = mpf_payload + 4u;
+    mt[0] = 'I'; mt[1] = 'I';
+    mt[2] = 42u; mt[3] = 0u;
+    mt[4] = 8u; /* IFD0 offset */
+    mt[8] = 1u; /* entry count */
+    /* tag 0xB002, type UNDEFINED(7), count=32, value offset=mpf_entries_off */
+    mt[10] = 0x02u; mt[11] = 0xB0u;
+    mt[12] = 7u; mt[13] = 0u;
+    mt[14] = 32u; mt[15] = 0u; mt[16] = 0u; mt[17] = 0u;
+    mt[18] = (uint8_t)(mpf_entries_off & 0xFFu);
+    mt[19] = (uint8_t)((mpf_entries_off >> 8) & 0xFFu);
+    uint8_t *me = mt + mpf_entries_off;
+    /* entry 0 (primary) */
+    me[0] = 0x03u; me[1] = 0x00u;
+    me[4] = (uint8_t)(jpg_len & 0xFFu); me[5] = (uint8_t)((jpg_len >> 8) & 0xFFu);
+    me[6] = (uint8_t)((jpg_len >> 16) & 0xFFu); me[7] = (uint8_t)((jpg_len >> 24) & 0xFFu);
+    me[8] = 0u;
+    /* entry 1 (preview) */
+    uint8_t *e1 = me + 16u;
+    e1[0] = 0x00u;
+    e1[4] = (uint8_t)(pjpg_len & 0xFFu); e1[5] = (uint8_t)((pjpg_len >> 8) & 0xFFu);
+    e1[6] = (uint8_t)((pjpg_len >> 16) & 0xFFu); e1[7] = (uint8_t)((pjpg_len >> 24) & 0xFFu);
+    e1[8] = (uint8_t)(preview_off_from_mpf & 0xFFu);
+    e1[9] = (uint8_t)((preview_off_from_mpf >> 8) & 0xFFu);
+    e1[10] = (uint8_t)((preview_off_from_mpf >> 16) & 0xFFu);
+    e1[11] = (uint8_t)((preview_off_from_mpf >> 24) & 0xFFu);
+
+    uint8_t *with_mpf = (uint8_t *)malloc(new_main_len + pjpg_len);
+    assert(with_mpf != NULL);
+    with_mpf[0] = 0xFFu; with_mpf[1] = 0xD8u;
+    with_mpf[2] = 0xFFu; with_mpf[3] = 0xE2u;
+    with_mpf[4] = (uint8_t)((mpf_payload_len + 2u) >> 8);
+    with_mpf[5] = (uint8_t)((mpf_payload_len + 2u) & 0xFFu);
+    memcpy(with_mpf + 6u, mpf_payload, mpf_payload_len);
+    memcpy(with_mpf + 2u + app2_total, jpg + 2u, jpg_len - 2u);
+    memcpy(with_mpf + new_main_len, pjpg, pjpg_len);
+    assert(zvp_dexp_parse_jpeg_meta(with_mpf, new_main_len + pjpg_len, &meta) == 0);
+    assert(meta.has_preview);
+    assert(meta.preview_offset == new_main_len);
+    assert(meta.preview_len == pjpg_len);
+    assert(meta.preview_w == pw && meta.preview_h == ph);
+
+    free(with_mpf);
+    free(mpf_payload);
+    free(combined);
+    free(pjpg);
+    free(prgb);
+    free(dec422);
+    free(jpg422);
+    free(dec);
+    free(jpg);
+    free(exif2);
+    free(exif);
+    free(rgb);
+}
+
+/* ---------- 状态机内存 mock ---------- */
+
+#define ZVP_DEXP_TEST_FILES 12
+
+typedef struct dexp_test_file {
+    char path[256];
+    uint8_t *data;
+    size_t len;
+} dexp_test_file_t;
+
+static dexp_test_file_t g_dx_files[ZVP_DEXP_TEST_FILES];
+static int g_dx_file_count = 0;
+static uint32_t g_dx_seq = 0u;
+static bool g_dx_playback = false;
+static bool g_dx_recording = false;
+static bool g_dx_fb_running = false;
+static bool g_dx_fbrk_active = false;
+static bool g_dx_fail_alloc_next = false;
+static size_t g_dx_fail_alloc_size = 0u;
+static int g_dx_mkdir_calls = 0;
+static char g_dx_last_write_dir[256];
+static int g_dx_detach_calls = 0;
+static zvp_dexp_ctx_t *g_dx_detach_ctx = NULL;
+
+static void dx_mock_ghost_detach(void)
+{
+    /* 必须在释放 ghost_buf 之前被调用，否则 LVGL 下一帧会读到已释放像素 */
+    assert(g_dx_detach_ctx != NULL && g_dx_detach_ctx->ghost_buf != NULL);
+    g_dx_detach_calls++;
+}
+
+static void dx_mock_reset(void)
+{
+    for (int i = 0; i < g_dx_file_count; ++i) {
+        free(g_dx_files[i].data);
+        g_dx_files[i].data = NULL;
+        g_dx_files[i].len = 0u;
+        g_dx_files[i].path[0] = '\0';
+    }
+    g_dx_file_count = 0;
+    g_dx_seq = 0u;
+    g_dx_playback = false;
+    g_dx_recording = false;
+    g_dx_fb_running = false;
+    g_dx_fbrk_active = false;
+    g_dx_fail_alloc_next = false;
+    g_dx_fail_alloc_size = 0u;
+    g_dx_mkdir_calls = 0;
+    g_dx_last_write_dir[0] = '\0';
+    g_dx_detach_calls = 0;
+    g_dx_detach_ctx = NULL;
+    zvp_dexp_reset_noted_jpg();
+}
+
+static dexp_test_file_t *dx_mock_find(const char *path)
+{
+    if (!path) return NULL;
+    for (int i = 0; i < g_dx_file_count; ++i) {
+        if (strcmp(g_dx_files[i].path, path) == 0) return &g_dx_files[i];
+    }
+    return NULL;
+}
+
+static int dx_mock_put(const char *path, const uint8_t *data, size_t len)
+{
+    dexp_test_file_t *f = dx_mock_find(path);
+    if (!f) {
+        assert(g_dx_file_count < ZVP_DEXP_TEST_FILES);
+        f = &g_dx_files[g_dx_file_count++];
+        memset(f, 0, sizeof(*f));
+        snprintf(f->path, sizeof(f->path), "%s", path);
+    } else {
+        free(f->data);
+    }
+    f->data = (uint8_t *)malloc(len ? len : 1u);
+    assert(f->data != NULL);
+    if (len) memcpy(f->data, data, len);
+    f->len = len;
+    return 0;
+}
+
+static int dx_mock_read_range(const char *path, size_t offset, void *buf, size_t len, size_t *out_len)
+{
+    if (out_len) *out_len = 0u;
+    dexp_test_file_t *f = dx_mock_find(path);
+    if (!f) return -ENOENT;
+    if (offset >= f->len) return 0;
+    size_t avail = f->len - offset;
+    size_t take = len < avail ? len : avail;
+    if (take) memcpy(buf, f->data + offset, take);
+    if (out_len) *out_len = take;
+    return 0;
+}
+
+static int dx_mock_write(const char *dir, const char *path, const void *buf, size_t len)
+{
+    if (dir) snprintf(g_dx_last_write_dir, sizeof(g_dx_last_write_dir), "%s", dir);
+    return dx_mock_put(path, (const uint8_t *)buf, len);
+}
+
+static int dx_mock_mkdir(const char *path)
+{
+    (void)path;
+    g_dx_mkdir_calls++;
+    return 0;
+}
+
+static int dx_mock_exists(const char *path)
+{
+    return dx_mock_find(path) != NULL ? 1 : 0;
+}
+
+static uint32_t dx_mock_seq(void) { return g_dx_seq; }
+static bool dx_mock_playback(void) { return g_dx_playback; }
+static bool dx_mock_recording(void) { return g_dx_recording; }
+static bool dx_mock_fb(void) { return g_dx_fb_running; }
+static bool dx_mock_fbrk(void) { return g_dx_fbrk_active; }
+
+static void *dx_mock_alloc(size_t size)
+{
+    if (g_dx_fail_alloc_next) {
+        g_dx_fail_alloc_next = false;
+        return NULL;
+    }
+    if (g_dx_fail_alloc_size != 0u && size == g_dx_fail_alloc_size) {
+        return NULL;
+    }
+    return malloc(size);
+}
+
+static void dx_mock_free(void *ptr) { free(ptr); }
+static void dx_mock_log(const char *msg) { (void)msg; }
+
+static zvp_dexp_platform_ops_t dx_mock_ops(void)
+{
+    zvp_dexp_platform_ops_t ops;
+    memset(&ops, 0, sizeof(ops));
+    ops.read_sd_range = dx_mock_read_range;
+    ops.write_sd_file = dx_mock_write;
+    ops.mkdir = dx_mock_mkdir;
+    ops.file_exists = dx_mock_exists;
+    ops.get_write_still_seq = dx_mock_seq;
+    ops.take_noted_jpg = zvp_dexp_take_noted_jpg;
+    ops.is_playback_open = dx_mock_playback;
+    ops.is_movie_recording = dx_mock_recording;
+    ops.is_focus_bracket_running = dx_mock_fb;
+    ops.is_film_bracket_active = dx_mock_fbrk;
+    ops.alloc = dx_mock_alloc;
+    ops.free = dx_mock_free;
+    ops.before_ghost_free = dx_mock_ghost_detach;
+    ops.log_msg = dx_mock_log;
+    return ops;
+}
+
+static void dx_make_src_jpeg(const char *path, uint8_t r, uint8_t g, uint8_t b)
+{
+    const int w = 64, h = 48;
+    uint8_t *rgb = (uint8_t *)malloc((size_t)w * (size_t)h * 3u);
+    assert(rgb != NULL);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            uint8_t *p = rgb + ((size_t)y * (size_t)w + (size_t)x) * 3u;
+            p[0] = (uint8_t)((r + x) > 255 ? 255 : (r + x));
+            p[1] = (uint8_t)((g + y) > 255 ? 255 : (g + y));
+            p[2] = (uint8_t)((b + (x ^ y)) > 255 ? 255 : (b + (x ^ y)));
+        }
+    }
+    uint8_t *exif = NULL;
+    size_t exif_len = 0u;
+    assert(zvp_dexp_exif_build_app1(NULL, 0u, (uint32_t)w, (uint32_t)h,
+                                    "SRC", &exif, &exif_len) == 0);
+    uint8_t *jpg = NULL;
+    size_t jpg_len = 0u;
+    assert(zvp_dexp_encode_jpeg(rgb, w, h, 90, 420, exif, exif_len, &jpg, &jpg_len) == 0);
+    assert(dx_mock_put(path, jpg, jpg_len) == 0);
+    free(jpg);
+    free(exif);
+    free(rgb);
+}
+
+static bool dx_wait_state(zvp_dexp_ctx_t *ctx, zvp_dexp_state_t target, uint64_t *now_ms)
+{
+    for (int i = 0; i < 600; ++i) {
+        *now_ms += 5u;
+        (void)zvp_dexp_tick(ctx, *now_ms);
+        if (ctx->state == target) return true;
+        usleep(1000);
+    }
+    fprintf(stderr, "[dexp debug] wait %d failed: state=%d err=%d job_done=%d job_rc=%d worker=%d status=%s\n",
+            (int)target, (int)ctx->state, (int)ctx->last_err, ctx->job_done ? 1 : 0,
+            ctx->job_rc, ctx->worker_started ? 1 : 0, ctx->status_msg);
+    return ctx->state == target;
+}
+
+static void test_dexp_state_machine_and_fallback(void)
+{
+    dx_mock_reset();
+    /* 真机反斜杠路径作为状态机回归输入；正斜杠路径由下方钩子过滤单独覆盖 */
+    const char *p1 = "A:\\DCIM\\100MSDCF\\DSC00326.JPG";
+    const char *p2 = "A:\\DCIM\\100MSDCF\\DSC00327.JPG";
+    dx_make_src_jpeg(p1, 40u, 60u, 80u);
+    dx_make_src_jpeg(p2, 150u, 30u, 90u);
+
+    zvp_dexp_platform_ops_t ops = dx_mock_ops();
+    zvp_dexp_ctx_t ctx;
+    assert(zvp_dexp_init(&ctx, &ops) == 0);
+    g_dx_detach_ctx = &ctx;
+    zvp_dexp_config_t cfg;
+    zvp_dexp_default_config(&cfg);
+    assert(cfg.blend_mode == ZVP_DEXP_BLEND_SCREEN);
+    assert(cfg.ghost_alpha == ZVP_DEXP_ALPHA_40);
+    assert(cfg.quality == ZVP_DEXP_QUALITY_STANDARD);
+    zvp_dexp_set_config(&ctx, &cfg);
+
+    /* 钩子记录过滤：读模式与 .ARW 不记录 */
+    zvp_dexp_note_jpg_write(p1, 1);
+    char noted[256];
+    assert(!zvp_dexp_take_noted_jpg(noted, sizeof(noted)));
+    zvp_dexp_note_jpg_write("A:/DCIM/100MSDCF/DSC00326.ARW", 6);
+    assert(!zvp_dexp_take_noted_jpg(noted, sizeof(noted)));
+    zvp_dexp_note_jpg_write(p1, 6);
+    assert(zvp_dexp_take_noted_jpg(noted, sizeof(noted)));
+    assert(strcmp(noted, p1) == 0); /* 反斜杠路径命中 */
+    assert(!zvp_dexp_take_noted_jpg(noted, sizeof(noted)));
+
+    /* 正斜杠 / 大小写混合 / 不同盘符均能命中，非 DCIM 不命中 */
+    zvp_dexp_note_jpg_write("B:/dcim/100MSDCF/DSC00303.JPG", 6);
+    assert(zvp_dexp_take_noted_jpg(noted, sizeof(noted)));
+    assert(strcmp(noted, "B:/dcim/100MSDCF/DSC00303.JPG") == 0);
+    zvp_dexp_note_jpg_write("A:\\PRIVATE\\AVF_INFO\\DSC00304.JPG", 6);
+    assert(!zvp_dexp_take_noted_jpg(noted, sizeof(noted)));
+
+    /* 互斥：对焦包围 / 胶片包围 / 回放 / 录像 */
+    g_dx_fb_running = true;
+    assert(zvp_dexp_arm(&ctx, 0u) == -EBUSY && ctx.last_err == ZVP_DEXP_ERR_FB_RUNNING);
+    g_dx_fb_running = false;
+    g_dx_fbrk_active = true;
+    assert(zvp_dexp_arm(&ctx, 0u) == -EBUSY && ctx.last_err == ZVP_DEXP_ERR_FBRK_ACTIVE);
+    g_dx_fbrk_active = false;
+    g_dx_playback = true;
+    assert(zvp_dexp_arm(&ctx, 0u) == -EPERM && ctx.last_err == ZVP_DEXP_ERR_IN_PLAYBACK);
+    g_dx_playback = false;
+    g_dx_recording = true;
+    assert(zvp_dexp_arm(&ctx, 0u) == -EPERM && ctx.last_err == ZVP_DEXP_ERR_RECORDING);
+    g_dx_recording = false;
+
+    /* 全链路：IDLE -> ARMED_1 -> DECODE_GHOST -> ARMED_2 -> BLENDING -> ARMED_1 */
+    assert(zvp_dexp_arm(&ctx, 1000u) == 0);
+    assert(ctx.state == ZVP_DEXP_ARMED_1 && zvp_dexp_is_active(&ctx));
+    uint64_t now = 1000u;
+    g_dx_seq = 1u;
+    zvp_dexp_note_jpg_write(p1, 6);
+    (void)zvp_dexp_tick(&ctx, now);
+    assert(ctx.state == ZVP_DEXP_ARMED_1 && ctx.write_pending && ctx.path_seen);
+    now += ZVP_DEXP_QUIET_MS - 1u;
+    (void)zvp_dexp_tick(&ctx, now);
+    assert(ctx.state == ZVP_DEXP_ARMED_1);
+    now += 1u;
+    assert(zvp_dexp_tick(&ctx, now));
+    assert(ctx.state == ZVP_DEXP_DECODE_GHOST);
+    assert(dx_wait_state(&ctx, ZVP_DEXP_ARMED_2, &now));
+    assert(ctx.ghost_buf != NULL && ctx.ghost_ready && zvp_dexp_ghost_visible(&ctx));
+    assert(ctx.ghost_alpha_byte == ZVP_DEXP_ALPHA_40_BYTE);
+    assert(ctx.ghost_generation > 0u);
+    assert(ctx.ghost_buf != NULL && g_dx_detach_calls == 0);
+    assert(strcmp(ctx.first_path, p1) == 0);
+
+    /* 第 2 张：同样等待 150ms 静默窗 */
+    g_dx_seq = 2u;
+    zvp_dexp_note_jpg_write(p2, 6);
+    now += 10u;
+    (void)zvp_dexp_tick(&ctx, now);
+    now += ZVP_DEXP_QUIET_MS - 1u;
+    (void)zvp_dexp_tick(&ctx, now);
+    assert(ctx.state == ZVP_DEXP_ARMED_2 && zvp_dexp_ghost_visible(&ctx));
+    now += 1u;
+    assert(zvp_dexp_tick(&ctx, now));
+    assert(ctx.state == ZVP_DEXP_BLENDING);
+    assert(ctx.ghost_buf == NULL && !zvp_dexp_ghost_visible(&ctx)); /* 合成阶段即释放鬼影 */
+    assert(g_dx_detach_calls >= 1); /* LVGL 图像源先解绑再 free */
+    assert(dx_wait_state(&ctx, ZVP_DEXP_ARMED_1, &now));
+    assert(ctx.last_err == ZVP_DEXP_ERR_NONE);
+    assert(strcmp(ctx.last_output_name, "DE_0326_0327.JPG") == 0);
+    assert(strstr(ctx.last_output_path, "A:/ZVP/DOUBLE/DE_0326_0327.JPG") != NULL);
+    assert(strstr(g_dx_last_write_dir, "A:/ZVP/DOUBLE") != NULL);
+    assert(ctx.last_blend_ms > 0u);
+    assert(strstr(ctx.toast_msg, "DE_0326_0327.JPG") != NULL);
+    assert(ctx.ghost_buf == NULL && !ctx.ghost_ready);
+    assert(zvp_dexp_is_active(&ctx)); /* 保持武装态 */
+
+    /* 输出 JPEG 落盘、EXIF 与像素混合校验 */
+    dexp_test_file_t *outf = dx_mock_find("A:/ZVP/DOUBLE/DE_0326_0327.JPG");
+    assert(outf != NULL && outf->len > 300u);
+    assert(outf->data[0] == 0xFFu && outf->data[1] == 0xD8u);
+    assert(outf->data[outf->len - 2u] == 0xFFu && outf->data[outf->len - 1u] == 0xD9u);
+    zvp_dexp_jpeg_meta_t om;
+    assert(zvp_dexp_parse_jpeg_meta(outf->data, outf->len, &om) == 0);
+    assert(om.width == 64 && om.height == 48);
+    assert(om.has_app1);
+    zvp_dexp_exif_info_t oi;
+    assert(zvp_dexp_exif_parse_info(outf->data + om.app1_offset, om.app1_len, &oi) == 0);
+    assert(oi.image_width == 64u && oi.image_length == 48u);
+    assert(oi.pixel_x_dimension == 64u && oi.pixel_y_dimension == 48u);
+    assert(strcmp(oi.software, ZVP_DEXP_SOFTWARE_TAG) == 0);
+    assert(oi.orientation == 1u);
+
+    uint8_t *d1 = NULL, *d2 = NULL, *dout = NULL;
+    int w1 = 0, h1 = 0, w2 = 0, h2 = 0, wo = 0, ho = 0;
+    dexp_test_file_t *f1 = dx_mock_find(p1);
+    dexp_test_file_t *f2 = dx_mock_find(p2);
+    assert(zvp_dexp_decode_jpeg_rgb(f1->data, f1->len, 0, &d1, &w1, &h1) == 0);
+    assert(zvp_dexp_decode_jpeg_rgb(f2->data, f2->len, 0, &d2, &w2, &h2) == 0);
+    assert(zvp_dexp_decode_jpeg_rgb(outf->data, outf->len, 0, &dout, &wo, &ho) == 0);
+    assert(wo == w1 && ho == h1 && w2 == w1 && h2 == h1);
+    zvp_dexp_blend_inplace(d1, w1, h1, d2, w2, h2, ZVP_DEXP_BLEND_SCREEN);
+    int max_err = 0;
+    for (int i = 0; i < w1 * h1 * 3; ++i) {
+        int diff = (int)dout[i] - (int)d1[i];
+        if (diff < 0) diff = -diff;
+        if (diff > max_err) max_err = diff;
+    }
+    assert(max_err <= 30);
+    free(d1); free(d2); free(dout);
+
+    /* 连续第 2 组：保持武装态直接再拍，重名自动追加 _1 */
+    now += 100u;
+    g_dx_seq = 3u;
+    zvp_dexp_note_jpg_write(p1, 6);
+    (void)zvp_dexp_tick(&ctx, now);
+    now += ZVP_DEXP_QUIET_MS;
+    assert(zvp_dexp_tick(&ctx, now));
+    assert(ctx.state == ZVP_DEXP_DECODE_GHOST);
+    assert(dx_wait_state(&ctx, ZVP_DEXP_ARMED_2, &now));
+    g_dx_seq = 4u;
+    zvp_dexp_note_jpg_write(p2, 6);
+    now += 5u;
+    (void)zvp_dexp_tick(&ctx, now);
+    now += ZVP_DEXP_QUIET_MS;
+    assert(zvp_dexp_tick(&ctx, now));
+    assert(ctx.state == ZVP_DEXP_BLENDING);
+    assert(dx_wait_state(&ctx, ZVP_DEXP_ARMED_1, &now));
+    assert(strcmp(ctx.last_output_name, "DE_0326_0327_1.JPG") == 0);
+    assert(dx_mock_find("A:/ZVP/DOUBLE/DE_0326_0327_1.JPG") != NULL);
+
+    /* 重拍第 1 张：丢弃鬼影回 ARMED_1 */
+    now += 50u;
+    g_dx_seq = 5u;
+    zvp_dexp_note_jpg_write(p1, 6);
+    (void)zvp_dexp_tick(&ctx, now);
+    now += ZVP_DEXP_QUIET_MS;
+    assert(zvp_dexp_tick(&ctx, now));
+    assert(ctx.state == ZVP_DEXP_DECODE_GHOST);
+    assert(dx_wait_state(&ctx, ZVP_DEXP_ARMED_2, &now));
+    assert(zvp_dexp_ghost_visible(&ctx));
+    {
+        int before = g_dx_detach_calls;
+        assert(zvp_dexp_rewind_first(&ctx, now) == 0);
+        assert(g_dx_detach_calls == before + 1);
+    }
+    assert(ctx.state == ZVP_DEXP_ARMED_1);
+    assert(ctx.ghost_buf == NULL && !ctx.ghost_ready);
+    assert(ctx.first_path[0] == '\0');
+
+    /* 第 2 张 RAW/无 JPG 超时：保持 ARMED_2 与鬼影 */
+    now += 20u;
+    g_dx_seq = 6u;
+    zvp_dexp_note_jpg_write(p1, 6);
+    (void)zvp_dexp_tick(&ctx, now);
+    now += ZVP_DEXP_QUIET_MS;
+    assert(zvp_dexp_tick(&ctx, now));
+    assert(dx_wait_state(&ctx, ZVP_DEXP_ARMED_2, &now));
+    g_dx_seq = 7u;
+    now += 10u;
+    (void)zvp_dexp_tick(&ctx, now);
+    now += ZVP_DEXP_CAPTURE_TIMEOUT_MS;
+    (void)zvp_dexp_tick(&ctx, now);
+    assert(ctx.state == ZVP_DEXP_ARMED_2);
+    assert(ctx.last_err == ZVP_DEXP_ERR_NO_JPG_SECOND);
+    assert(zvp_dexp_ghost_visible(&ctx));
+    assert(strstr(ctx.toast_msg, "第 2 张") != NULL);
+
+    /* 进入回放：tick 自动清理并释放鬼影 */
+    g_dx_playback = true;
+    {
+        int before = g_dx_detach_calls;
+        (void)zvp_dexp_tick(&ctx, now + 1u);
+        assert(g_dx_detach_calls == before + 1);
+    }
+    assert(ctx.state == ZVP_DEXP_IDLE);
+    assert(ctx.ghost_buf == NULL && !ctx.ghost_ready);
+    assert(ctx.last_err == ZVP_DEXP_ERR_PLAYBACK_ENTER);
+    g_dx_playback = false;
+
+    /* 第 1 张无 JPG 超时：保持 ARMED_1 安全 */
+    assert(zvp_dexp_arm(&ctx, now + 100u) == 0);
+    g_dx_seq = 8u;
+    now += 200u;
+    (void)zvp_dexp_tick(&ctx, now);
+    now += ZVP_DEXP_CAPTURE_TIMEOUT_MS;
+    (void)zvp_dexp_tick(&ctx, now);
+    assert(ctx.state == ZVP_DEXP_ARMED_1);
+    assert(ctx.last_err == ZVP_DEXP_ERR_NO_JPG);
+    assert(strstr(ctx.toast_msg, "RAW") != NULL);
+
+    /* 高清档分配失败：无缝回退标准档并成功落盘 */
+    zvp_dexp_cancel(&ctx, ZVP_DEXP_ERR_CANCELED);
+    cfg.quality = ZVP_DEXP_QUALITY_HD;
+    zvp_dexp_set_config(&ctx, &cfg);
+    assert(zvp_dexp_arm(&ctx, now + 100u) == 0);
+    now += 200u;
+    g_dx_seq = 9u;
+    zvp_dexp_note_jpg_write(p1, 6);
+    (void)zvp_dexp_tick(&ctx, now);
+    now += ZVP_DEXP_QUIET_MS;
+    assert(zvp_dexp_tick(&ctx, now));
+    assert(ctx.state == ZVP_DEXP_DECODE_GHOST);
+    assert(dx_wait_state(&ctx, ZVP_DEXP_ARMED_2, &now));
+    g_dx_seq = 10u;
+    g_dx_fail_alloc_size = (size_t)(64 / 2) * (size_t)(48 / 2) * 3u; /* 高清 1/2 解码缓冲 2304B 分配失败 */
+    zvp_dexp_note_jpg_write(p2, 6);
+    now += 5u;
+    (void)zvp_dexp_tick(&ctx, now);
+    now += ZVP_DEXP_QUIET_MS;
+    assert(zvp_dexp_tick(&ctx, now));
+    assert(ctx.state == ZVP_DEXP_BLENDING);
+    assert(dx_wait_state(&ctx, ZVP_DEXP_ARMED_1, &now));
+    assert(ctx.last_err == ZVP_DEXP_ERR_NONE);
+    assert(ctx.job_used_fallback);
+    assert(strcmp(ctx.last_output_name, "DE_0326_0327_2.JPG") == 0);
+
+    /* 关机/退出清理：停止后台线程并释放缓冲 */
+    g_dx_seq = 11u;
+    zvp_dexp_note_jpg_write(p1, 6);
+    now += 10u;
+    (void)zvp_dexp_tick(&ctx, now);
+    now += ZVP_DEXP_QUIET_MS;
+    assert(zvp_dexp_tick(&ctx, now));
+    assert(ctx.state == ZVP_DEXP_DECODE_GHOST);
+    zvp_dexp_on_power_quiesce(&ctx);
+    assert(ctx.state == ZVP_DEXP_IDLE);
+    assert(ctx.ghost_buf == NULL && !ctx.worker_started);
+
+    zvp_dexp_shutdown(&ctx);
+    assert(!ctx.initialized);
+    dx_mock_reset();
+}
+#endif /* ZVP_FEAT_DOUBLE_EXP */
+
+#if ZVP_FEAT_POSE_GUIDE
+static bool g_pose_dexp_active_mock = false;
+static bool g_pose_movie_rec_mock = false;
+static int  g_pose_detach_calls = 0;
+static const zvp_pose_ctx_t *g_pose_watch_ctx = NULL;
+static int  g_pose_alloc_cnt = 0;
+static int  g_pose_free_cnt = 0;
+static int  g_pose_read_range_calls = 0;
+
+static void pose_test_before_free(void)
+{
+    g_pose_detach_calls++;
+    /* 验证在释放 argb_buf 之前已回调解绑 LVGL 图像源 */
+    if (g_pose_watch_ctx) {
+        assert(g_pose_watch_ctx->argb_buf != NULL);
+    }
+}
+
+static void *pose_test_alloc(size_t sz)
+{
+    g_pose_alloc_cnt++;
+    return malloc(sz);
+}
+
+static void pose_test_free(void *p)
+{
+    if (p) g_pose_free_cnt++;
+    free(p);
+}
+
+static bool pose_test_is_dexp_active(void) { return g_pose_dexp_active_mock; }
+static bool pose_test_is_movie_rec(void)   { return g_pose_movie_rec_mock; }
+
+static const uint8_t *g_pose_mock_bundle = NULL;
+static size_t g_pose_mock_bundle_len = 0u;
+static const uint8_t *g_pose_mock_jpg = NULL;
+static size_t g_pose_mock_jpg_len = 0u;
+static const uint8_t *g_pose_mock_png = NULL;
+static size_t g_pose_mock_png_len = 0u;
+
+static int pose_test_scan_sd(zvp_pose_sd_item_t *out_items, uint32_t max_items, uint32_t *out_count)
+{
+    uint32_t n = 0u;
+    if (g_pose_mock_bundle && n < max_items) {
+        memset(&out_items[n], 0, sizeof(out_items[n]));
+        snprintf(out_items[n].name, sizeof(out_items[n].name), "custom.zppose");
+        snprintf(out_items[n].path, sizeof(out_items[n].path), "A:/ZVP/POSES/custom.zppose");
+        out_items[n].img_fmt = (uint8_t)ZVP_POSE_FMT_RLE;
+        n++;
+    }
+    if (g_pose_mock_png && n < max_items) {
+        memset(&out_items[n], 0, sizeof(out_items[n]));
+        snprintf(out_items[n].name, sizeof(out_items[n].name), "full_single_P002.png");
+        snprintf(out_items[n].path, sizeof(out_items[n].path), "A:/ZVP/POSES/full_single_P002.png");
+        out_items[n].img_fmt = (uint8_t)ZVP_POSE_FMT_PNG;
+        n++;
+    }
+    if (g_pose_mock_jpg && n < max_items) {
+        memset(&out_items[n], 0, sizeof(out_items[n]));
+        snprintf(out_items[n].name, sizeof(out_items[n].name), "sketch.jpg");
+        snprintf(out_items[n].path, sizeof(out_items[n].path), "A:/ZVP/POSES/sketch.jpg");
+        out_items[n].img_fmt = (uint8_t)ZVP_POSE_FMT_JPG;
+        n++;
+    }
+    if (out_count) *out_count = n;
+    return 0;
+}
+
+static int pose_test_read_range(const char *path, size_t offset, void *buf, size_t len, size_t *out_len)
+{
+    g_pose_read_range_calls++;
+    if (out_len) *out_len = 0u;
+    const uint8_t *src = NULL;
+    size_t slen = 0u;
+    if (path && strstr(path, "custom.zppose")) {
+        src = g_pose_mock_bundle;
+        slen = g_pose_mock_bundle_len;
+    } else if (path && strstr(path, "full_single_P002.png")) {
+        src = g_pose_mock_png;
+        slen = g_pose_mock_png_len;
+    } else if (path && strstr(path, "sketch.jpg")) {
+        src = g_pose_mock_jpg;
+        slen = g_pose_mock_jpg_len;
+    }
+    if (!src || offset >= slen) return -ENOENT;
+    size_t take = slen - offset;
+    if (take > len) take = len;
+    memcpy(buf, src + offset, take);
+    if (out_len) *out_len = take;
+    return 0;
+}
+
+static void pose_mask_set_px(uint8_t *mask, int x, int y, uint8_t val)
+{
+    uint32_t idx = (uint32_t)y * ZVP_POSE_W + (uint32_t)x;
+    mask[idx >> 2] &= (uint8_t)~(0x03u << ((idx & 3u) * 2u));
+    mask[idx >> 2] |= (uint8_t)((val & 0x03u) << ((idx & 3u) * 2u));
+}
+
+static uint8_t pose_mask_get_px_test(const uint8_t *mask, int x, int y)
+{
+    uint32_t idx = (uint32_t)y * ZVP_POSE_W + (uint32_t)x;
+    return (uint8_t)((mask[idx >> 2] >> ((idx & 3u) * 2u)) & 0x03u);
+}
+
+static void pose_put_le16(uint8_t *p, uint16_t v)
+{
+    p[0] = (uint8_t)(v & 0xFFu);
+    p[1] = (uint8_t)((v >> 8) & 0xFFu);
+}
+
+static void pose_put_le32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v & 0xFFu);
+    p[1] = (uint8_t)((v >> 8) & 0xFFu);
+    p[2] = (uint8_t)((v >> 16) & 0xFFu);
+    p[3] = (uint8_t)((v >> 24) & 0xFFu);
+}
+
+static void pose_put_be32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)((v >> 24) & 0xFFu);
+    p[1] = (uint8_t)((v >> 16) & 0xFFu);
+    p[2] = (uint8_t)((v >> 8) & 0xFFu);
+    p[3] = (uint8_t)(v & 0xFFu);
+}
+
+/* 在内存中拼装一份合法的 2 条目 ZPPOS01 姿势包供测试（不依赖内置简笔画头文件） */
+static uint8_t *pose_build_test_bundle(size_t *out_len)
+{
+    uint8_t *m0 = (uint8_t *)calloc(1u, ZVP_POSE_MASK_BYTES);
+    uint8_t *m1 = (uint8_t *)calloc(1u, ZVP_POSE_MASK_BYTES);
+    uint8_t *r0 = (uint8_t *)malloc(ZVP_POSE_MASK_BYTES + 1024u);
+    uint8_t *r1 = (uint8_t *)malloc(ZVP_POSE_MASK_BYTES + 1024u);
+    assert(m0 && m1 && r0 && r1);
+
+    for (int y = 80; y < 400; ++y) {
+        pose_mask_set_px(m0, 320, y, 2u);
+        pose_mask_set_px(m0, 319, y, 1u);
+        pose_mask_set_px(m0, 321, y, 1u);
+        if (y >= 160 && y < 320) pose_mask_set_px(m0, 360, y, 3u);
+    }
+    for (int x = 120; x < 520; ++x) {
+        pose_mask_set_px(m1, x, 240, 2u);
+        pose_mask_set_px(m1, x, 239, 1u);
+        pose_mask_set_px(m1, x, 241, 1u);
+    }
+
+    size_t l0 = 0u, l1 = 0u;
+    assert(zvp_pose_rle_encode(m0, r0, ZVP_POSE_MASK_BYTES + 1024u, &l0) == 0);
+    assert(zvp_pose_rle_encode(m1, r1, ZVP_POSE_MASK_BYTES + 1024u, &l1) == 0);
+
+    size_t tbl_end = sizeof(zvp_pose_bundle_header_t) + 2u * sizeof(zvp_pose_bundle_entry_t);
+    size_t total = tbl_end + l0 + l1;
+    uint8_t *buf = (uint8_t *)calloc(1u, total);
+    assert(buf);
+
+    memcpy(buf, ZVP_POSE_MAGIC, 8u);
+    pose_put_le32(buf + 8u, ZVP_POSE_VERSION);
+    pose_put_le16(buf + 12u, 2u);
+    pose_put_le16(buf + 14u, (uint16_t)ZVP_POSE_W);
+    pose_put_le16(buf + 16u, (uint16_t)ZVP_POSE_H);
+    pose_put_le32(buf + 28u, zvp_pose_crc32(buf, 28u));
+
+    uint8_t *e0 = buf + sizeof(zvp_pose_bundle_header_t);
+    snprintf((char *)e0, 32u, "full_stand");
+    e0[32] = (uint8_t)ZVP_POSE_CAT_FULL;
+    e0[33] = 0u;
+    pose_put_le32(e0 + 36u, (uint32_t)tbl_end);
+    pose_put_le32(e0 + 40u, (uint32_t)l0);
+    pose_put_le32(e0 + 44u, zvp_pose_crc32(r0, l0));
+
+    uint8_t *e1 = e0 + sizeof(zvp_pose_bundle_entry_t);
+    snprintf((char *)e1, 32u, "half_portrait");
+    e1[32] = (uint8_t)ZVP_POSE_CAT_HALF;
+    e1[33] = (uint8_t)ZVP_POSE_FLAG_PORTRAIT_SRC;
+    pose_put_le32(e1 + 36u, (uint32_t)(tbl_end + l0));
+    pose_put_le32(e1 + 40u, (uint32_t)l1);
+    pose_put_le32(e1 + 44u, zvp_pose_crc32(r1, l1));
+
+    memcpy(buf + tbl_end, r0, l0);
+    memcpy(buf + tbl_end + l0, r1, l1);
+
+    free(m0); free(m1); free(r0); free(r1);
+    if (out_len) *out_len = total;
+    return buf;
+}
+
+/* 构造真实合法的无压缩 PNG（RGBA8），验证 LodePNG 解码与双层黑/灰线稿提取 */
+static uint8_t *pose_build_test_png_rgba(const uint8_t *rgba, uint32_t w, uint32_t h, size_t *out_len)
+{
+    size_t row_raw = 1u + (size_t)w * 4u;
+    size_t raw_len = row_raw * (size_t)h;
+    uint8_t *raw = (uint8_t *)malloc(raw_len);
+    assert(raw);
+    for (uint32_t y = 0u; y < h; ++y) {
+        raw[y * row_raw] = 0u; /* filter type 0 */
+        memcpy(raw + y * row_raw + 1u, rgba + (size_t)y * (size_t)w * 4u, (size_t)w * 4u);
+    }
+
+    /* Adler-32 */
+    uint32_t s1 = 1u, s2 = 0u;
+    for (size_t i = 0u; i < raw_len; ++i) {
+        s1 = (s1 + raw[i]) % 65521u;
+        s2 = (s2 + s1) % 65521u;
+    }
+    uint32_t adler = (s2 << 16) | s1;
+
+    /* Zlib stored blocks (<= 65535B per block) */
+    size_t n_blk = (raw_len + 65534u) / 65535u;
+    size_t zlen = 2u + raw_len + n_blk * 5u + 4u;
+    uint8_t *zbuf = (uint8_t *)malloc(zlen);
+    assert(zbuf);
+    size_t zp = 0u;
+    zbuf[zp++] = 0x78u;
+    zbuf[zp++] = 0x01u;
+    size_t rem = raw_len, off = 0u;
+    while (rem > 0u) {
+        size_t chunk = (rem > 65535u) ? 65535u : rem;
+        zbuf[zp++] = (rem <= 65535u) ? 0x01u : 0x00u;
+        pose_put_le16(zbuf + zp, (uint16_t)chunk); zp += 2u;
+        pose_put_le16(zbuf + zp, (uint16_t)(~chunk & 0xFFFFu)); zp += 2u;
+        memcpy(zbuf + zp, raw + off, chunk);
+        zp += chunk;
+        off += chunk;
+        rem -= chunk;
+    }
+    pose_put_be32(zbuf + zp, adler); zp += 4u;
+    assert(zp == zlen);
+    free(raw);
+
+    size_t png_len = 8u + (12u + 13u) + (12u + zlen) + 12u;
+    uint8_t *png = (uint8_t *)malloc(png_len);
+    assert(png);
+    static const uint8_t sig[8] = { 0x89u, 0x50u, 0x4Eu, 0x47u, 0x0Du, 0x0Au, 0x1Au, 0x0Au };
+    size_t pp = 0u;
+    memcpy(png + pp, sig, 8u); pp += 8u;
+
+    /* IHDR */
+    pose_put_be32(png + pp, 13u); pp += 4u;
+    memcpy(png + pp, "IHDR", 4u);
+    pose_put_be32(png + pp + 4u, w);
+    pose_put_be32(png + pp + 8u, h);
+    png[pp + 12u] = 8u; /* 8-bit */
+    png[pp + 13u] = 6u; /* RGBA */
+    png[pp + 14u] = 0u;
+    png[pp + 15u] = 0u;
+    png[pp + 16u] = 0u;
+    pose_put_be32(png + pp + 17u, zvp_pose_crc32(png + pp, 17u));
+    pp += 21u;
+
+    /* IDAT */
+    pose_put_be32(png + pp, (uint32_t)zlen); pp += 4u;
+    memcpy(png + pp, "IDAT", 4u);
+    memcpy(png + pp + 4u, zbuf, zlen);
+    pose_put_be32(png + pp + 4u + zlen, zvp_pose_crc32(png + pp, 4u + zlen));
+    pp += 8u + zlen;
+    free(zbuf);
+
+    /* IEND */
+    pose_put_be32(png + pp, 0u); pp += 4u;
+    memcpy(png + pp, "IEND", 4u);
+    pose_put_be32(png + pp + 4u, zvp_pose_crc32(png + pp, 4u));
+    pp += 8u;
+    assert(pp == png_len);
+    if (out_len) *out_len = png_len;
+    return png;
+}
+
+static void test_pose_rle_roundtrip_and_crc(void)
+{
+    size_t blen = 0u;
+    uint8_t *bundle = pose_build_test_bundle(&blen);
+    uint32_t cnt = 0u;
+    assert(zvp_pose_parse_bundle_header(bundle, blen, &cnt) == 0);
+    assert(cnt == 2u);
+
+    uint8_t *mask = (uint8_t *)malloc(ZVP_POSE_MASK_BYTES);
+    uint8_t *mask2 = (uint8_t *)malloc(ZVP_POSE_MASK_BYTES);
+    uint8_t *rle = (uint8_t *)malloc(ZVP_POSE_MASK_BYTES + 4096u);
+    assert(mask && mask2 && rle);
+
+    for (uint32_t i = 0u; i < cnt; ++i) {
+        const uint8_t *ep = bundle + sizeof(zvp_pose_bundle_header_t) +
+                            i * sizeof(zvp_pose_bundle_entry_t);
+        uint32_t d_off = (uint32_t)ep[36] | ((uint32_t)ep[37] << 8) |
+                         ((uint32_t)ep[38] << 16) | ((uint32_t)ep[39] << 24);
+        uint32_t d_len = (uint32_t)ep[40] | ((uint32_t)ep[41] << 8) |
+                         ((uint32_t)ep[42] << 16) | ((uint32_t)ep[43] << 24);
+        uint32_t d_crc = (uint32_t)ep[44] | ((uint32_t)ep[45] << 8) |
+                         ((uint32_t)ep[46] << 16) | ((uint32_t)ep[47] << 24);
+        assert(d_off + d_len <= blen);
+        assert(zvp_pose_crc32(bundle + d_off, d_len) == d_crc);
+        assert(zvp_pose_rle_decode(bundle + d_off, d_len, mask, ZVP_POSE_MASK_BYTES) == 0);
+    }
+
+    /* 构造复杂混合模式（超长零、短零、非零重复、混合字面量）测 RLE 往返 */
+    memset(mask, 0, ZVP_POSE_MASK_BYTES);
+    memset(mask + 17000u, 0xAAu, 80u); /* val=2 重复 */
+    for (int x = 0; x < 150; ++x) {
+        pose_mask_set_px(mask, x, 100, (uint8_t)(x % 4));
+        pose_mask_set_px(mask, 639 - x, 479, (uint8_t)((x + 1) % 4));
+    }
+    size_t rle_len = 0u;
+    assert(zvp_pose_rle_encode(mask, rle, ZVP_POSE_MASK_BYTES + 4096u, &rle_len) == 0);
+    assert(rle_len > 0u && rle_len < 1024u);
+    assert(zvp_pose_rle_decode(rle, rle_len, mask2, ZVP_POSE_MASK_BYTES) == 0);
+    assert(memcmp(mask, mask2, ZVP_POSE_MASK_BYTES) == 0);
+
+    /* CRC 篡改与非法版本号拒绝 */
+    uint8_t bad_hdr[64];
+    memcpy(bad_hdr, bundle, sizeof(bad_hdr));
+    bad_hdr[28] ^= 0x01u;
+    assert(zvp_pose_parse_bundle_header(bad_hdr, sizeof(bad_hdr), &cnt) == -EILSEQ);
+    memcpy(bad_hdr, bundle, sizeof(bad_hdr));
+    bad_hdr[10] ^= 0x01u;
+    assert(zvp_pose_parse_bundle_header(bad_hdr, sizeof(bad_hdr), &cnt) == -EINVAL);
+
+    uint8_t *bad_b = (uint8_t *)malloc(blen);
+    assert(bad_b);
+    memcpy(bad_b, bundle, blen);
+    bad_b[blen - 1u] ^= 0x55u;
+    zvp_pose_ctx_t ctx;
+    assert(zvp_pose_init(&ctx, NULL) == 0);
+    assert(zvp_pose_load_bundle_bytes(&ctx, "Bad", bad_b, blen) == 0);
+    assert(zvp_pose_select_index(&ctx, 1u) == 0);
+    assert(zvp_pose_set_enabled(&ctx, true) == -EILSEQ);
+    assert(ctx.last_err == ZVP_POSE_ERR_BAD_FORMAT);
+    assert(!ctx.enabled && ctx.argb_buf == NULL && ctx.mask_buf == NULL);
+    zvp_pose_shutdown(&ctx);
+    free(bad_b);
+    free(bundle);
+    free(mask);
+    free(mask2);
+    free(rle);
+    printf("  [PASS] pose_rle_roundtrip_and_crc\n");
+}
+
+static void test_pose_render_colors_alphas_mirror_portrait_outline(void)
+{
+    uint8_t *mask = (uint8_t *)calloc(1u, ZVP_POSE_MASK_BYTES);
+    uint32_t *argb = (uint32_t *)malloc(ZVP_POSE_ARGB_BYTES);
+    assert(mask && argb);
+
+    /* 在 4:3 掩码中布置互不重叠的主线(2)/描边(1)/细结构(3)，并测试 16:9 居中映射 (x=80..559, y=34..393) */
+    pose_mask_set_px(mask, 160, 100, 2u); /* 3/4 映射 -> dx=200, dy=109 */
+    pose_mask_set_px(mask, 156, 100, 1u); /* 3/4 映射 -> dx=197, dy=109 */
+    pose_mask_set_px(mask, 164, 100, 3u); /* 3/4 映射 -> dx=203, dy=109 */
+    pose_mask_set_px(mask, 320, 476, 2u); /* 底部边缘像素也必须收敛到 y<394，绝不压 y=428..479 参数栏 */
+
+    zvp_pose_config_t cfg;
+    zvp_pose_default_config(&cfg);
+    zvp_pose_render_argb(mask, &cfg, argb);
+    /* 默认琥珀 #FFAA00 @ 60%(0x99), 柔和暗描边 @ 0x66, 细结构/AA @ 0x44 */
+    assert(argb[109u * ZVP_POSE_W + 200u] == 0x99FFAA00u);
+    assert(argb[109u * ZVP_POSE_W + 197u] == 0x66000000u);
+    assert((argb[109u * ZVP_POSE_W + 203u] & 0x00FFFFFFu) == 0x00FFAA00u);
+    assert((argb[109u * ZVP_POSE_W + 203u] >> 24) == 0x44u);
+    assert(argb[0] == 0x00000000u);
+    /* 16:9 区域外：顶部 y=0..33、底部参数栏 y=428..479 以及左右边栏 x<80 / x>=560 恒全透明 */
+    for (uint32_t y = 0u; y < ZVP_POSE_VIEW_Y; ++y) {
+        assert(argb[y * ZVP_POSE_W + 320u] == 0x00000000u);
+    }
+    for (uint32_t y = 428u; y < ZVP_POSE_H; ++y) {
+        assert(argb[y * ZVP_POSE_W + 320u] == 0x00000000u);
+    }
+
+    /* 4 配色 + 4 透明度 + 关描边 */
+    const uint32_t exp_rgb[4] = { 0x00FFAA00u, 0x00FFFFFFu, 0x0044DD88u, 0x0044CCFFu };
+    const uint8_t exp_a[4]    = { 0x44u, 0x66u, 0x99u, 0xDDu };
+    for (int ci = 0; ci < 4; ++ci) {
+        for (int ai = 0; ai < 4; ++ai) {
+            cfg.color = (uint8_t)ci;
+            cfg.alpha = (uint8_t)ai;
+            cfg.outline = 0u;
+            zvp_pose_render_argb(mask, &cfg, argb);
+            assert(argb[109u * ZVP_POSE_W + 200u] == (((uint32_t)exp_a[ai] << 24) | exp_rgb[ci]));
+            assert(argb[109u * ZVP_POSE_W + 197u] == 0x00000000u);
+        }
+    }
+
+    /* 水平镜像：dx=200 (kx=120) 镜像至 dx=439 (kx=359) */
+    zvp_pose_default_config(&cfg);
+    cfg.mirror = 1u;
+    zvp_pose_render_argb(mask, &cfg, argb);
+    bool mir_hit = false;
+    for (uint32_t dx = 438u; dx <= 440u; ++dx) {
+        if (argb[109u * ZVP_POSE_W + dx] == 0x99FFAA00u) mir_hit = true;
+    }
+    assert(mir_hit);
+    assert(argb[109u * ZVP_POSE_W + 200u] == 0x00000000u);
+
+    /* 横版 90° 竖拍旋转适配至 16:9 画面：左右边栏 (x<185, x>=455) 与底部参数栏恒透明 */
+    cfg.mirror = 0u;
+    cfg.portrait = 1u;
+    zvp_pose_render_argb(mask, &cfg, argb);
+    for (int y = 0; y < (int)ZVP_POSE_H; ++y) {
+        assert(argb[(size_t)y * ZVP_POSE_W + 100u] == 0x00000000u);
+        assert(argb[(size_t)y * ZVP_POSE_W + 520u] == 0x00000000u);
+    }
+    for (uint32_t y = 428u; y < ZVP_POSE_H; ++y) {
+        assert(argb[y * ZVP_POSE_W + 320u] == 0x00000000u);
+    }
+    bool hit = false;
+    for (int dy = 120; dy <= 128; ++dy) {
+        for (int dx = 394; dx <= 402; ++dx) {
+            if (argb[(size_t)dy * ZVP_POSE_W + (size_t)dx] == 0x99FFAA00u) hit = true;
+        }
+    }
+    assert(hit);
+
+    /* 预旋转竖拍原图 (ZVP_POSE_FLAG_PORTRAIT_SRC):
+     * - rot=0(默认): 拟合 16:9 (x=80..559, y=34..393)，镜像对应 Y 轴翻转
+     * - rot=1(90°):  逆时针转正为横屏竖立 (x=185..454, y=34..393)
+     * - rot=2(180°): 180° 倒转 (x=80..559, y=34..393) */
+    zvp_pose_default_config(&cfg);
+    cfg.portrait = 0u;
+    cfg.mirror = 0u;
+    zvp_pose_render_argb_ex(mask, &cfg, ZVP_POSE_FLAG_PORTRAIT_SRC, argb);
+    assert(argb[109u * ZVP_POSE_W + 200u] == 0x99FFAA00u);
+    for (uint32_t y = 428u; y < ZVP_POSE_H; ++y) {
+        assert(argb[y * ZVP_POSE_W + 320u] == 0x00000000u);
+    }
+    cfg.mirror = 1u;
+    zvp_pose_render_argb_ex(mask, &cfg, ZVP_POSE_FLAG_PORTRAIT_SRC, argb);
+    bool pmir_hit = false;
+    for (uint32_t dy = 317u; dy <= 319u; ++dy) {
+        if (argb[dy * ZVP_POSE_W + 200u] == 0x99FFAA00u) pmir_hit = true;
+    }
+    assert(pmir_hit);
+    assert(argb[109u * ZVP_POSE_W + 200u] == 0x00000000u);
+
+    cfg.mirror = 0u;
+    cfg.portrait = 1u;
+    zvp_pose_render_argb_ex(mask, &cfg, ZVP_POSE_FLAG_PORTRAIT_SRC, argb);
+    assert(argb[109u * ZVP_POSE_W + 200u] == 0x00000000u);
+    bool prot1_hit = false;
+    for (uint32_t dy = 300u; dy <= 306u; ++dy) {
+        for (uint32_t dx = 238u; dx <= 244u; ++dx) {
+            if (argb[dy * ZVP_POSE_W + dx] == 0x99FFAA00u) prot1_hit = true;
+        }
+    }
+    assert(prot1_hit);
+
+    cfg.portrait = 2u;
+    zvp_pose_render_argb_ex(mask, &cfg, ZVP_POSE_FLAG_PORTRAIT_SRC, argb);
+    bool prot2_hit = false;
+    for (uint32_t dy = 316u; dy <= 320u; ++dy) {
+        for (uint32_t dx = 437u; dx <= 441u; ++dx) {
+            if (argb[dy * ZVP_POSE_W + dx] == 0x99FFAA00u) prot2_hit = true;
+        }
+    }
+    assert(prot2_hit);
+
+    free(mask);
+    free(argb);
+    printf("  [PASS] pose_render_colors_alphas_mirror_portrait_outline\n");
+}
+
+static void test_pose_jpg_auto_extract_and_sd_loading(void)
+{
+    uint8_t *mask = (uint8_t *)malloc(ZVP_POSE_MASK_BYTES);
+    uint8_t *rgb = (uint8_t *)malloc(320u * 240u * 3u);
+    assert(mask && rgb);
+
+    /* 1. 白底黑线提取 */
+    memset(rgb, 248, 320u * 240u * 3u);
+    for (int y = 40; y < 200; ++y) {
+        for (int x = 156; x <= 162; ++x) {
+            uint8_t *p = rgb + ((size_t)y * 320u + (size_t)x) * 3u;
+            p[0] = p[1] = p[2] = 16u;
+        }
+    }
+    assert(zvp_pose_extract_from_rgb(rgb, 320, 240, mask) == 0);
+    assert(pose_mask_get_px_test(mask, 320, 240) == 2u);
+    assert(pose_mask_get_px_test(mask, 20, 20) == 0u);
+    bool has_outline_w = false;
+    for (int x = 300; x <= 336; ++x) {
+        if (pose_mask_get_px_test(mask, x, 240) == 1u) has_outline_w = true;
+    }
+    assert(has_outline_w);
+
+    /* 2. 黑底白线提取 */
+    memset(rgb, 12, 320u * 240u * 3u);
+    for (int x = 60; x < 260; ++x) {
+        for (int y = 117; y <= 122; ++y) {
+            uint8_t *p = rgb + ((size_t)y * 320u + (size_t)x) * 3u;
+            p[0] = p[1] = p[2] = 240u;
+        }
+    }
+    assert(zvp_pose_extract_from_rgb(rgb, 320, 240, mask) == 0);
+    assert(pose_mask_get_px_test(mask, 320, 240) == 2u);
+    assert(pose_mask_get_px_test(mask, 20, 20) == 0u);
+
+    /* 3. 竖版双层 3D 人偶风格 PNG（粗黑外轮廓 + 浅灰内部结构线 + 自动竖拍满屏） */
+    const uint32_t pw = 240u, ph = 320u;
+    uint8_t *rgba = (uint8_t *)malloc((size_t)pw * (size_t)ph * 4u);
+    assert(rgba);
+    for (size_t i = 0u; i < (size_t)pw * (size_t)ph; ++i) {
+        rgba[i * 4u + 0u] = 252u;
+        rgba[i * 4u + 1u] = 252u;
+        rgba[i * 4u + 2u] = 252u;
+        rgba[i * 4u + 3u] = 255u;
+    }
+    /* 粗黑外轮廓 (lum=16) */
+    for (uint32_t y = 40u; y < 280u; ++y) {
+        for (uint32_t x = 70u; x <= 74u; ++x) {
+            uint8_t *p = rgba + ((size_t)y * pw + x) * 4u;
+            p[0] = p[1] = p[2] = 16u;
+        }
+    }
+    /* 浅灰内部 3D 关节/十字结构线 (lum=150, diff≈102 -> 落在 18%..60% -> val=3 无黑边) */
+    for (uint32_t x = 100u; x < 180u; ++x) {
+        for (uint32_t y = 158u; y <= 161u; ++y) {
+            uint8_t *p = rgba + ((size_t)y * pw + x) * 4u;
+            p[0] = p[1] = p[2] = 150u;
+        }
+    }
+    size_t png_len = 0u;
+    uint8_t *png_buf = pose_build_test_png_rgba(rgba, pw, ph, &png_len);
+    free(rgba);
+
+    uint8_t *dec_rgba = NULL;
+    int dw = 0, dh = 0;
+    assert(zvp_pose_decode_png_rgba(png_buf, png_len, &dec_rgba, &dw, &dh) == 0);
+    assert(dw == (int)pw && dh == (int)ph && dec_rgba != NULL);
+    uint8_t det_flags = 0u;
+    assert(zvp_pose_extract_from_rgba_oriented(dec_rgba, dw, dh, 1, true, mask, &det_flags) == 0);
+    free(dec_rgba);
+    assert(det_flags == ZVP_POSE_FLAG_PORTRAIT_SRC);
+    size_t cnt1 = 0u, cnt2 = 0u, cnt3 = 0u;
+    for (size_t i = 0u; i < ZVP_POSE_MASK_PIXELS; ++i) {
+        uint8_t v = (uint8_t)((mask[i >> 2] >> ((i & 3u) * 2u)) & 0x03u);
+        if (v == 1u) cnt1++;
+        else if (v == 2u) cnt2++;
+        else if (v == 3u) cnt3++;
+    }
+    assert(cnt2 > 200u && cnt1 > 200u && cnt3 > 100u);
+
+    size_t blen = 0u;
+    uint8_t *bundle = pose_build_test_bundle(&blen);
+    g_pose_mock_bundle = bundle;
+    g_pose_mock_bundle_len = blen;
+    g_pose_mock_png = png_buf;
+    g_pose_mock_png_len = png_len;
+    uint8_t *jbuf = NULL;
+    size_t jlen = 0u;
+    (void)jbuf;
+    (void)jlen;
+#if ZVP_FEAT_DOUBLE_EXP
+    /* 编码真实 JPG 测试通过 ZVP_POSE_SRC_IMG_DIR 直读抠线 */
+    assert(zvp_dexp_encode_jpeg(rgb, 320, 240, 90, 420, NULL, 0u, &jbuf, &jlen) == 0);
+    g_pose_mock_jpg = jbuf;
+    g_pose_mock_jpg_len = jlen;
+#else
+    g_pose_mock_jpg = NULL;
+    g_pose_mock_jpg_len = 0u;
+#endif
+
+    zvp_pose_platform_ops_t pops;
+    memset(&pops, 0, sizeof(pops));
+    pops.scan_sd_poses = pose_test_scan_sd;
+    pops.read_sd_range = pose_test_read_range;
+
+    zvp_pose_ctx_t ctx;
+    assert(zvp_pose_init(&ctx, &pops) == 0);
+    /* 纯 SD 模式：初始化时不内置任何姿势 */
+    assert(ctx.source_count == 0u && ctx.item_count == 0u);
+    assert(zvp_pose_scan_sd(&ctx) == 0);
+    assert(ctx.source_count == 2u); /* custom.zppose + SD Images */
+    assert(zvp_pose_set_enabled(&ctx, true) == 0);
+    assert(ctx.item_count == 2u);
+
+    /* 切到 SD Images 目录：验证 PNG(LodePNG + 自动竖拍) 与 JPG(TJpgDec) 双格式直读 */
+    assert(zvp_pose_select_source(&ctx, 1u) == 0);
+    assert(ctx.sources[1].kind == ZVP_POSE_SRC_IMG_DIR);
+    assert(ctx.items[0].img_fmt == ZVP_POSE_FMT_PNG);
+    assert(ctx.items[0].category == ZVP_POSE_CAT_FULL);
+    assert((ctx.items[0].flags & ZVP_POSE_FLAG_PORTRAIT_SRC) != 0u);
+    assert(ctx.argb_buf != NULL && ctx.mask_valid);
+
+#if ZVP_FEAT_DOUBLE_EXP
+    assert(ctx.item_count == 2u && ctx.items[1].img_fmt == ZVP_POSE_FMT_JPG);
+    assert(zvp_pose_select_index(&ctx, 1u) == 0);
+    /* 16:9 居中映射下，原 (320, 240) 落于 (320, 34 + 180 = 214) */
+    assert((ctx.argb_buf[214u * ZVP_POSE_W + 320u] & 0x00FFFFFFu) == 0x00FFAA00u);
+    free(jbuf);
+#endif
+    (void)jlen;
+
+    zvp_pose_shutdown(&ctx);
+    free(bundle);
+    free(png_buf);
+    g_pose_mock_bundle = NULL;
+    g_pose_mock_png = NULL;
+    g_pose_mock_jpg = NULL;
+    free(rgb);
+    free(mask);
+    printf("  [PASS] pose_jpg_auto_extract_and_sd_loading\n");
+}
+
+static void test_pose_memory_lifecycle_mutex_and_zoom_lever(void)
+{
+    g_pose_dexp_active_mock = false;
+    g_pose_movie_rec_mock = false;
+    g_pose_detach_calls = 0;
+    g_pose_alloc_cnt = 0;
+    g_pose_free_cnt = 0;
+
+    zvp_pose_platform_ops_t pops;
+    memset(&pops, 0, sizeof(pops));
+    pops.is_dexp_active = pose_test_is_dexp_active;
+    pops.is_movie_recording = pose_test_is_movie_rec;
+    pops.before_buf_free = pose_test_before_free;
+    pops.alloc = pose_test_alloc;
+    pops.free = pose_test_free;
+
+    zvp_pose_ctx_t ctx;
+    g_pose_watch_ctx = &ctx;
+    assert(zvp_pose_init(&ctx, &pops) == 0);
+    /* 冷启动绝不分配全屏缓冲；无 SD 素材时报错 EMPTY 且不分配 */
+    assert(!ctx.enabled && !zvp_pose_is_active(&ctx));
+    assert(ctx.argb_buf == NULL && ctx.mask_buf == NULL);
+    assert(zvp_pose_set_enabled(&ctx, true) == -ENOENT);
+    assert(ctx.last_err == ZVP_POSE_ERR_EMPTY);
+    assert(g_pose_alloc_cnt == 0);
+
+    size_t blen = 0u;
+    uint8_t *bundle = pose_build_test_bundle(&blen);
+    assert(zvp_pose_load_bundle_bytes(&ctx, "TestPack", bundle, blen) == 0);
+
+    /* 双重曝光开启中时拒绝分配 */
+    g_pose_dexp_active_mock = true;
+    assert(zvp_pose_set_enabled(&ctx, true) == -EBUSY);
+    assert(ctx.last_err == ZVP_POSE_ERR_DEXP_ACTIVE);
+    assert(!zvp_pose_is_active(&ctx) && ctx.argb_buf == NULL && ctx.mask_buf == NULL);
+    g_pose_dexp_active_mock = false;
+
+    /* 正常开启按需分配 + 生成渲染 */
+    assert(zvp_pose_set_enabled(&ctx, true) == 0);
+    assert(zvp_pose_is_active(&ctx));
+    assert(ctx.argb_buf != NULL && ctx.mask_buf != NULL);
+    uint32_t gen1 = ctx.render_generation;
+    assert(gen1 >= 1u);
+
+    /* 分类与姿势切换 */
+    zvp_pose_cycle_category(&ctx, 1); /* 切到全身 */
+    assert(ctx.filter_cat == ZVP_POSE_CAT_FULL);
+    assert(zvp_pose_lever_trigger(&ctx) == 0); /* 已开启时拨杆切下一张 */
+    assert(ctx.render_generation > gen1);
+
+    /* 录像轮询检测状态跃迁 */
+    assert(!zvp_pose_poll_movie_recording(&ctx, 100u));
+    g_pose_movie_rec_mock = true;
+    assert(zvp_pose_poll_movie_recording(&ctx, 400u));
+    assert(ctx.movie_recording_cached);
+
+    /* 关闭即释放且先解绑 UI 防 UAF */
+    assert(zvp_pose_set_enabled(&ctx, false) == 0);
+    assert(g_pose_detach_calls == 1);
+    assert(ctx.argb_buf == NULL && ctx.mask_buf == NULL);
+    assert(g_pose_alloc_cnt == g_pose_free_cnt);
+
+    /* 掉电休眠释放验证 */
+    assert(zvp_pose_set_enabled(&ctx, true) == 0);
+    assert(ctx.argb_buf != NULL);
+    zvp_pose_on_power_quiesce(&ctx);
+    assert(g_pose_detach_calls == 2);
+    assert(ctx.argb_buf == NULL && ctx.mask_buf == NULL);
+    assert(g_pose_alloc_cnt == g_pose_free_cnt);
+    zvp_pose_shutdown(&ctx);
+    free(bundle);
+    g_pose_watch_ctx = NULL;
+
+#if ZVP_FEAT_DOUBLE_EXP
+    /* 反向互斥：姿势引导开启时，双重曝光武装必须拒绝 */
+    g_pose_dexp_active_mock = true;
+    zvp_dexp_ctx_t dctx;
+    zvp_dexp_platform_ops_t dops;
+    memset(&dops, 0, sizeof(dops));
+    dops.is_pose_active = pose_test_is_dexp_active;
+    assert(zvp_dexp_init(&dctx, &dops) == 0);
+    assert(zvp_dexp_arm(&dctx, 100u) == -EBUSY);
+    assert(dctx.last_err == ZVP_DEXP_ERR_POSE_ACTIVE);
+    zvp_dexp_shutdown(&dctx);
+    g_pose_dexp_active_mock = false;
+#endif
+
+    /* 变焦拨杆 ZVP_ZOOM_FUNC_POSE_GUIDE 不占 Sony Backup 虚拟槽 */
+    assert(zvp_zoom_func_selectable(ZVP_ZOOM_FUNC_POSE_GUIDE));
+    zvp_zoom_slot_plan_t plan;
+    zvp_zoom_build_slot_plan(ZVP_ZOOM_FUNC_POSE_GUIDE, ZVP_ZOOM_FUNC_STOCK, &plan);
+    assert(plan.vslot_used == 0u);
+    assert(plan.w_keycode == 0u && plan.t_keycode == 0u);
+
+    zvp_input_state_t ist;
+    zvp_input_init(&ist, ZVP_KEY_C1_DEFAULT);
+    zvp_input_set_zoom_map(&ist, ZVP_ZOOM_FUNC_POSE_GUIDE, ZVP_ZOOM_FUNC_STOCK);
+    uint32_t act = zvp_input_process_key(&ist, ZVP_KEY_ZOOM_W, true, 1000u);
+    assert(act == (ZVP_ACT_CYCLE_POSE_GUIDE | ZVP_ACT_CONSUME_SYS));
+    uint32_t rel = zvp_input_process_key(&ist, ZVP_KEY_ZOOM_W, false, 1050u);
+    assert(rel == ZVP_ACT_CONSUME_SYS);
+
+    printf("  [PASS] pose_memory_lifecycle_mutex_and_zoom_lever\n");
+}
+
+static uint8_t *pose_build_multi_angle_bundle(size_t *out_len)
+{
+    /* 3 组共 8 条乱序输入：
+     *   full_P002: side, front (2 视角)
+     *   solo_pose: 无视角后缀 (1 视角)
+     *   upper80v2_P014: low, side, high, front, diag (5 视角)
+     */
+    static const struct {
+        const char *name;
+        uint8_t     cat;
+        uint8_t     angle_hdr; /* 故意留 0 测试名称解析，或填显式枚举 */
+    } k_specs[8] = {
+        { "upper80v2_P014_low",   ZVP_POSE_CAT_HALF,   0u },
+        { "full_P002_side",       ZVP_POSE_CAT_FULL,   0u },
+        { "upper80v2_P014_high",  ZVP_POSE_CAT_HALF,   0u },
+        { "solo_pose",            ZVP_POSE_CAT_CUSTOM, 0u },
+        { "upper80v2_P014_diag",  ZVP_POSE_CAT_HALF,   0u },
+        { "full_P002_front",      ZVP_POSE_CAT_FULL,   ZVP_POSE_ANGLE_FRONT },
+        { "upper80v2_P014_side",  ZVP_POSE_CAT_HALF,   0u },
+        { "upper80v2_P014_front", ZVP_POSE_CAT_HALF,   0u },
+    };
+
+    uint8_t *m = (uint8_t *)calloc(1u, ZVP_POSE_MASK_BYTES);
+    uint8_t *rle = (uint8_t *)malloc(ZVP_POSE_MASK_BYTES + 1024u);
+    assert(m && rle);
+    for (int x = 200; x < 440; ++x) {
+        pose_mask_set_px(m, x, 240, 2u);
+        pose_mask_set_px(m, x, 239, 1u);
+    }
+    size_t rlen = 0u;
+    assert(zvp_pose_rle_encode(m, rle, ZVP_POSE_MASK_BYTES + 1024u, &rlen) == 0);
+    uint32_t rcrc = zvp_pose_crc32(rle, rlen);
+
+    size_t tbl_end = sizeof(zvp_pose_bundle_header_t) + 8u * sizeof(zvp_pose_bundle_entry_t);
+    size_t total = tbl_end + 8u * rlen;
+    uint8_t *buf = (uint8_t *)calloc(1u, total);
+    assert(buf);
+
+    memcpy(buf, ZVP_POSE_MAGIC, 8u);
+    pose_put_le32(buf + 8u, ZVP_POSE_VERSION);
+    pose_put_le16(buf + 12u, 8u);
+    pose_put_le16(buf + 14u, (uint16_t)ZVP_POSE_W);
+    pose_put_le16(buf + 16u, (uint16_t)ZVP_POSE_H);
+    pose_put_le32(buf + 28u, zvp_pose_crc32(buf, 28u));
+
+    for (uint32_t i = 0u; i < 8u; ++i) {
+        uint8_t *ep = buf + sizeof(zvp_pose_bundle_header_t) + i * sizeof(zvp_pose_bundle_entry_t);
+        snprintf((char *)ep, 32u, "%s", k_specs[i].name);
+        ep[32] = k_specs[i].cat;
+        ep[33] = (uint8_t)ZVP_POSE_FLAG_PORTRAIT_SRC;
+        ep[34] = k_specs[i].angle_hdr;
+        uint32_t off = (uint32_t)(tbl_end + i * rlen);
+        pose_put_le32(ep + 36u, off);
+        pose_put_le32(ep + 40u, (uint32_t)rlen);
+        pose_put_le32(ep + 44u, rcrc);
+        memcpy(buf + off, rle, rlen);
+    }
+
+    free(m);
+    free(rle);
+    if (out_len) *out_len = total;
+    return buf;
+}
+
+static void test_pose_multi_angle_groups(void)
+{
+    char gbuf[ZVP_POSE_NAME_LEN];
+    assert(zvp_pose_parse_name_angle("upper80v2_P014_front.png", gbuf, sizeof(gbuf)) == ZVP_POSE_ANGLE_FRONT);
+    assert(strcmp(gbuf, "upper80v2_P014") == 0);
+    assert(zvp_pose_parse_name_angle("upper80v2_P014_diag.png", gbuf, sizeof(gbuf)) == ZVP_POSE_ANGLE_DIAG);
+    assert(zvp_pose_parse_name_angle("upper80v2_P014_side.PNG", gbuf, sizeof(gbuf)) == ZVP_POSE_ANGLE_SIDE);
+    assert(zvp_pose_parse_name_angle("upper80v2_P014_high.jpg", gbuf, sizeof(gbuf)) == ZVP_POSE_ANGLE_HIGH);
+    assert(zvp_pose_parse_name_angle("upper80v2_P014_low.jpeg", gbuf, sizeof(gbuf)) == ZVP_POSE_ANGLE_LOW);
+    assert(zvp_pose_parse_name_angle("upper80v2_P014-back.png", gbuf, sizeof(gbuf)) == ZVP_POSE_ANGLE_BACK);
+    assert(zvp_pose_parse_name_angle("solo_pose.png", gbuf, sizeof(gbuf)) == ZVP_POSE_ANGLE_NONE);
+    assert(strcmp(gbuf, "solo_pose") == 0);
+
+    size_t blen = 0u;
+    uint8_t *bundle = pose_build_multi_angle_bundle(&blen);
+    zvp_pose_ctx_t ctx;
+    assert(zvp_pose_init(&ctx, NULL) == 0);
+    assert(zvp_pose_load_bundle_bytes(&ctx, "MultiAngle", bundle, blen) == 0);
+    assert(ctx.item_count == 8u);
+    assert(ctx.group_count == 3u);
+
+    /* 分组顺序应为字典序：full_P002 (2) -> solo_pose (1) -> upper80v2_P014 (5) */
+    assert(strcmp(ctx.items[0].group_name, "full_P002") == 0 && ctx.items[0].angle == ZVP_POSE_ANGLE_FRONT);
+    assert(strcmp(ctx.items[1].group_name, "full_P002") == 0 && ctx.items[1].angle == ZVP_POSE_ANGLE_SIDE);
+    assert(strcmp(ctx.items[2].group_name, "solo_pose") == 0 && ctx.items[2].angle == ZVP_POSE_ANGLE_NONE);
+
+    /* upper80v2_P014 组内严格按 正面 -> 斜侧 -> 侧面 -> 俯视 -> 仰视 排序 */
+    const uint8_t k_exp_order[5] = {
+        ZVP_POSE_ANGLE_FRONT,
+        ZVP_POSE_ANGLE_DIAG,
+        ZVP_POSE_ANGLE_SIDE,
+        ZVP_POSE_ANGLE_HIGH,
+        ZVP_POSE_ANGLE_LOW
+    };
+    for (uint8_t k = 0u; k < 5u; ++k) {
+        const zvp_pose_item_t *it = &ctx.items[3u + k];
+        assert(strcmp(it->group_name, "upper80v2_P014") == 0);
+        assert(it->angle == k_exp_order[k]);
+        assert(it->angle_pos == k && it->angle_total == 5u);
+    }
+
+    assert(zvp_pose_set_enabled(&ctx, true) == 0);
+
+    /* 跳到 upper80v2_P014 正面并逐一循环 5 个视角 */
+    assert(zvp_pose_select_index(&ctx, 3u) == 0);
+    for (uint8_t k = 0u; k < 5u; ++k) {
+        uint16_t gp = 0u, gt = 0u;
+        uint8_t ap = 0u, at = 0u;
+        zvp_pose_get_group_progress(&ctx, &gp, &gt, &ap, &at);
+        assert(gp == 3u && gt == 3u && ap == (uint8_t)(k + 1u) && at == 5u);
+        assert(ctx.items[ctx.cfg.sel_idx].angle == k_exp_order[k]);
+        assert(zvp_pose_cycle_angle(&ctx, 1) == 0);
+    }
+    /* 循环 5 次后回到正面且仍在本套组内 */
+    assert(ctx.cfg.sel_idx == 3u && ctx.items[ctx.cfg.sel_idx].angle == ZVP_POSE_ANGLE_FRONT);
+
+    /* 切到 upper80v2_P014 侧面，再按姿势套组切下一个(full_P002)：应保持侧面视角 */
+    assert(zvp_pose_select_index(&ctx, 5u) == 0);
+    assert(ctx.items[ctx.cfg.sel_idx].angle == ZVP_POSE_ANGLE_SIDE);
+    assert(zvp_pose_cycle_pose(&ctx, 1) == 0);
+    assert(strcmp(ctx.items[ctx.cfg.sel_idx].group_name, "full_P002") == 0);
+    assert(ctx.items[ctx.cfg.sel_idx].angle == ZVP_POSE_ANGLE_SIDE);
+
+    /* 切到 upper80v2_P014 俯视，再切到 full_P002（无俯视）：自动回退到首视角(正面) */
+    assert(zvp_pose_select_index(&ctx, 6u) == 0);
+    assert(ctx.items[ctx.cfg.sel_idx].angle == ZVP_POSE_ANGLE_HIGH);
+    assert(zvp_pose_cycle_pose(&ctx, 1) == 0);
+    assert(strcmp(ctx.items[ctx.cfg.sel_idx].group_name, "full_P002") == 0);
+    assert(ctx.items[ctx.cfg.sel_idx].angle == ZVP_POSE_ANGLE_FRONT);
+
+    /* 单视角 solo_pose 调 cycle_angle 应安全保持不动 */
+    assert(zvp_pose_cycle_pose(&ctx, 1) == 0);
+    assert(strcmp(ctx.items[ctx.cfg.sel_idx].group_name, "solo_pose") == 0);
+    assert(zvp_pose_cycle_angle(&ctx, 1) == 0);
+    assert(strcmp(ctx.items[ctx.cfg.sel_idx].group_name, "solo_pose") == 0);
+
+    /* 2x3 多预览图套组首项与本套视角收集 + 120x90 缩略图生成断言 */
+    uint16_t heads[8];
+    assert(zvp_pose_collect_group_heads(&ctx, heads, 8u) == 3u);
+    assert(heads[0] == 0u && heads[1] == 2u && heads[2] == 3u);
+    assert(zvp_pose_select_index(&ctx, 3u) == 0);
+    uint16_t angs[8];
+    assert(zvp_pose_collect_cur_angles(&ctx, angs, 8u) == 5u);
+    assert(angs[0] == 3u && angs[4] == 7u);
+
+    uint32_t *thumb = (uint32_t *)malloc(ZVP_POSE_THUMB_BYTES);
+    assert(thumb != NULL);
+    assert(zvp_pose_render_item_thumb(&ctx, 3u, thumb) == 0);
+    size_t lit_px = 0u;
+    for (size_t i = 0u; i < (size_t)ZVP_POSE_THUMB_W * (size_t)ZVP_POSE_THUMB_H; ++i) {
+        if (thumb[i] == 0xFFFFAA00u) lit_px++;
+    }
+    assert(lit_px > 20u);
+    free(thumb);
+
+    zvp_pose_shutdown(&ctx);
+    free(bundle);
+    printf("  [PASS] pose_multi_angle_groups\n");
+}
+
+static void test_pose_sd_bundle_ram_cache_zero_io(void)
+{
+    g_pose_dexp_active_mock = false;
+    g_pose_movie_rec_mock = false;
+    g_pose_detach_calls = 0;
+    g_pose_alloc_cnt = 0;
+    g_pose_free_cnt = 0;
+    g_pose_read_range_calls = 0;
+
+    size_t blen = 0u;
+    uint8_t *bundle = pose_build_multi_angle_bundle(&blen);
+    assert(bundle != NULL && blen > 0u && blen <= ZVP_POSE_MAX_BUNDLE_CACHE_BYTES);
+
+    uint8_t rgba[16u * 16u * 4u];
+    memset(rgba, 250, sizeof(rgba));
+    for (int y = 2; y < 14; ++y) {
+        rgba[(y * 16 + 8) * 4 + 0] = 20u;
+        rgba[(y * 16 + 8) * 4 + 1] = 20u;
+        rgba[(y * 16 + 8) * 4 + 2] = 20u;
+    }
+    size_t png_len = 0u;
+    uint8_t *png_buf = pose_build_test_png_rgba(rgba, 16u, 16u, &png_len);
+    assert(png_buf != NULL && png_len > 0u);
+
+    g_pose_mock_bundle = bundle;
+    g_pose_mock_bundle_len = blen;
+    g_pose_mock_png = png_buf;
+    g_pose_mock_png_len = png_len;
+    g_pose_mock_jpg = NULL;
+    g_pose_mock_jpg_len = 0u;
+
+    zvp_pose_platform_ops_t pops;
+    memset(&pops, 0, sizeof(pops));
+    pops.scan_sd_poses = pose_test_scan_sd;
+    pops.read_sd_range = pose_test_read_range;
+    pops.is_dexp_active = pose_test_is_dexp_active;
+    pops.before_buf_free = pose_test_before_free;
+    pops.alloc = pose_test_alloc;
+    pops.free = pose_test_free;
+
+    zvp_pose_ctx_t ctx;
+    g_pose_watch_ctx = &ctx;
+    assert(zvp_pose_init(&ctx, &pops) == 0);
+    assert(zvp_pose_scan_sd(&ctx) == 0);
+    assert(ctx.source_count == 2u);
+    assert(ctx.sources[0].kind == ZVP_POSE_SRC_BUNDLE);
+    assert(ctx.sources[1].kind == ZVP_POSE_SRC_IMG_DIR);
+    assert(ctx.bundle_cache == NULL && ctx.bundle_cache_source_idx == -1);
+
+    /* 开启姿势引导：首次加载 <=512 KiB 的 .zppose 并整包常驻 RAM */
+    assert(zvp_pose_set_enabled(&ctx, true) == 0);
+    assert(ctx.bundle_cache != NULL);
+    assert(ctx.bundle_cache_len == blen);
+    assert(ctx.bundle_cache_source_idx == 0);
+
+    int reads_after_enable = g_pose_read_range_calls;
+    assert(reads_after_enable >= 2); /* scan_sd 读包头 + 启用时整包读入 */
+
+    /* 连续切换多条姿势与多角度：零额外 read_sd_range I/O */
+    assert(zvp_pose_select_index(&ctx, 3u) == 0);
+    assert(zvp_pose_cycle_angle(&ctx, 1) == 0);
+    assert(zvp_pose_cycle_angle(&ctx, 1) == 0);
+    assert(zvp_pose_cycle_pose(&ctx, 1) == 0);
+    assert(zvp_pose_lever_trigger(&ctx) == 0);
+    assert(g_pose_read_range_calls == reads_after_enable);
+    assert(ctx.bundle_cache != NULL);
+
+    /* 切换至散图目录来源时立即释放 bundle_cache */
+    assert(zvp_pose_select_source(&ctx, 1u) == 0);
+    assert(ctx.bundle_cache == NULL);
+    assert(ctx.bundle_cache_len == 0u);
+    assert(ctx.bundle_cache_source_idx == -1);
+
+    /* 切回 .zppose 来源时重建整包缓存且后续切换仍零额外 I/O */
+    assert(zvp_pose_select_source(&ctx, 0u) == 0);
+    assert(ctx.bundle_cache != NULL);
+    assert(ctx.bundle_cache_len == blen);
+    assert(ctx.bundle_cache_source_idx == 0);
+    int reads_after_reselect = g_pose_read_range_calls;
+    assert(zvp_pose_cycle_pose(&ctx, 1) == 0);
+    assert(zvp_pose_cycle_angle(&ctx, 1) == 0);
+    assert(g_pose_read_range_calls == reads_after_reselect);
+
+    /* 关闭姿势引导释放整包缓存且 alloc/free 完全配平 */
+    assert(zvp_pose_set_enabled(&ctx, false) == 0);
+    assert(ctx.bundle_cache == NULL && ctx.bundle_cache_len == 0u);
+    assert(ctx.bundle_cache_source_idx == -1);
+    assert(ctx.argb_buf == NULL && ctx.mask_buf == NULL);
+    assert(g_pose_alloc_cnt == g_pose_free_cnt);
+
+    /* 重启并触发掉电休眠 (on_power_quiesce)：同步释放整包缓存且 alloc/free 完全配平 */
+    assert(zvp_pose_set_enabled(&ctx, true) == 0);
+    assert(ctx.bundle_cache != NULL);
+    zvp_pose_on_power_quiesce(&ctx);
+    assert(ctx.bundle_cache == NULL && ctx.bundle_cache_len == 0u);
+    assert(ctx.bundle_cache_source_idx == -1);
+    assert(ctx.argb_buf == NULL && ctx.mask_buf == NULL);
+    assert(g_pose_alloc_cnt == g_pose_free_cnt);
+
+    zvp_pose_shutdown(&ctx);
+    assert(ctx.bundle_cache == NULL);
+    assert(g_pose_alloc_cnt == g_pose_free_cnt);
+
+    free(bundle);
+    free(png_buf);
+    g_pose_mock_bundle = NULL;
+    g_pose_mock_bundle_len = 0u;
+    g_pose_mock_png = NULL;
+    g_pose_mock_png_len = 0u;
+    g_pose_watch_ctx = NULL;
+    printf("  [PASS] pose_sd_bundle_ram_cache_zero_io\n");
+}
+#endif /* ZVP_FEAT_POSE_GUIDE */
+
+#if ZVP_FEAT_FILTER_LOG
+static struct {
+    char     cfg_bytes[64];
+    size_t   cfg_len;
+    bool     has_cfg;
+    char     csv_buf[4096];
+    size_t   csv_len;
+    char     csv_path[128];
+    uint32_t append_calls;
+    char     logs[16][256];
+    uint32_t log_count;
+    zvp_filter_log_snap_t snap;
+} g_flog_mock;
+
+static int mock_flog_read(const char *path, void *buf, size_t cap, size_t *out_len)
+{
+    (void)path;
+    if (!g_flog_mock.has_cfg || g_flog_mock.cfg_len > cap) return -ENOENT;
+    memcpy(buf, g_flog_mock.cfg_bytes, g_flog_mock.cfg_len);
+    if (out_len) *out_len = g_flog_mock.cfg_len;
+    return 0;
+}
+
+static int mock_flog_write(const char *dir, const char *path, const void *buf, size_t len)
+{
+    (void)dir;
+    (void)path;
+    if (len > sizeof(g_flog_mock.cfg_bytes)) return -ENOSPC;
+    memcpy(g_flog_mock.cfg_bytes, buf, len);
+    g_flog_mock.cfg_len = len;
+    g_flog_mock.has_cfg = true;
+    return 0;
+}
+
+static int mock_flog_remove(const char *path)
+{
+    (void)path;
+    g_flog_mock.has_cfg = false;
+    g_flog_mock.cfg_len = 0u;
+    return 0;
+}
+
+static int mock_flog_append_hdr(const char *dir, const char *path,
+                                const void *hdr, size_t hdr_len,
+                                const void *data, size_t data_len)
+{
+    (void)dir;
+    snprintf(g_flog_mock.csv_path, sizeof(g_flog_mock.csv_path), "%s", path);
+    g_flog_mock.append_calls++;
+    if (g_flog_mock.csv_len == 0u && hdr && hdr_len > 0u) {
+        assert(g_flog_mock.csv_len + hdr_len < sizeof(g_flog_mock.csv_buf));
+        memcpy(g_flog_mock.csv_buf + g_flog_mock.csv_len, hdr, hdr_len);
+        g_flog_mock.csv_len += hdr_len;
+    }
+    if (data && data_len > 0u) {
+        assert(g_flog_mock.csv_len + data_len < sizeof(g_flog_mock.csv_buf));
+        memcpy(g_flog_mock.csv_buf + g_flog_mock.csv_len, data, data_len);
+        g_flog_mock.csv_len += data_len;
+    }
+    g_flog_mock.csv_buf[g_flog_mock.csv_len] = '\0';
+    return 0;
+}
+
+static bool mock_flog_read_snap(zvp_filter_log_snap_t *out_snap)
+{
+    *out_snap = g_flog_mock.snap;
+    return true;
+}
+
+static void mock_flog_log(const char *msg)
+{
+    if (g_flog_mock.log_count < 16u && msg) {
+        snprintf(g_flog_mock.logs[g_flog_mock.log_count++], 256u, "%s", msg);
+    }
+}
+
+static void test_filter_log_pipeline(void)
+{
+    /* 1. 路径判定 */
+    assert(zvp_filter_log_is_photo_path("A:\\DCIM\\100MSDCF\\DSC03479.JPG"));
+    assert(zvp_filter_log_is_photo_path("A:/DCIM/100MSDCF/DSC03479.ARW"));
+    assert(zvp_filter_log_is_photo_path("B:\\DCIM\\101MSDCF\\_DSC0001.HIF"));
+    assert(zvp_filter_log_is_photo_path("/mnt/sd/DCIM/100MSDCF/IMG_0001.jpeg"));
+    assert(!zvp_filter_log_is_photo_path("A:/DCIM/100MSDCF/._DSC03479.JPG"));
+    assert(!zvp_filter_log_is_photo_path("A:/PRIVATE/M4ROOT/CLIP/C0043.MP4"));
+    assert(!zvp_filter_log_is_photo_path("A:/ZVP/POSES/pose01.JPG"));
+
+    /* 2. RAW+J 双格式入队 + 仅写模式过滤 */
+    zvp_filter_log_reset_queue();
+    zvp_filter_log_note_photo_write("A:\\DCIM\\100MSDCF\\DSC03479.JPG", 1); /* 只读忽略 */
+    char popped[256];
+    assert(!zvp_filter_log_pop_noted_path(popped, sizeof(popped)));
+
+    zvp_filter_log_note_photo_write("A:\\DCIM\\100MSDCF\\DSC03479.ARW", 6);
+    zvp_filter_log_note_photo_write("A:\\DCIM\\100MSDCF\\DSC03479.JPG", 6);
+    assert(zvp_filter_log_pop_noted_path(popped, sizeof(popped)));
+    assert(strcmp(popped, "A:\\DCIM\\100MSDCF\\DSC03479.ARW") == 0);
+    assert(zvp_filter_log_pop_noted_path(popped, sizeof(popped)));
+    assert(strcmp(popped, "A:\\DCIM\\100MSDCF\\DSC03479.JPG") == 0);
+    assert(!zvp_filter_log_pop_noted_path(popped, sizeof(popped)));
+
+    /* 3. 初始化、RAW+J 消费、CSV 写入与去重 */
+    memset(&g_flog_mock, 0, sizeof(g_flog_mock));
+    g_flog_mock.snap.slot = 55u;
+    snprintf(g_flog_mock.snap.short_name, sizeof(g_flog_mock.snap.short_name), "HNCS_X2D");
+    snprintf(g_flog_mock.snap.look_name, sizeof(g_flog_mock.snap.look_name), "Hasselblad, \"X2D\"");
+    g_flog_mock.snap.strength_pct = 100u;
+    g_flog_mock.snap.contrast     = 1;
+    g_flog_mock.snap.sharpness    = 127;
+
+    zvp_filter_log_ops_t ops = {
+        .read_file          = mock_flog_read,
+        .atomic_write_file  = mock_flog_write,
+        .remove_file        = mock_flog_remove,
+        .append_sd_file_hdr = mock_flog_append_hdr,
+        .read_lut_snapshot  = mock_flog_read_snap,
+        .log_line           = mock_flog_log,
+    };
+    zvp_filter_log_ctx_t ctx;
+    assert(zvp_filter_log_init(&ctx, &ops) == 0);
+    assert(ctx.enabled);
+
+    zvp_filter_log_note_photo_write("A:\\DCIM\\100MSDCF\\DSC03479.ARW", 6);
+    zvp_filter_log_note_photo_write("A:\\DCIM\\100MSDCF\\DSC03479.JPG", 6);
+    /* 重复同一 JPG 应在 3s 窗口内被去重 */
+    zvp_filter_log_note_photo_write("A:\\DCIM\\100MSDCF\\DSC03479.JPG", 6);
+
+    assert(zvp_filter_log_tick(&ctx, 1000u));
+    assert(ctx.recorded_count == 2u);
+    assert(ctx.failed_count == 0u);
+    assert(strcmp(ctx.last_file, "DSC03479.JPG") == 0);
+    assert(strcmp(ctx.last_look, "HNCS_X2D") == 0);
+    assert(strcmp(g_flog_mock.csv_path, "A:/ZVP/filter_log.csv") == 0);
+    assert(g_flog_mock.append_calls == 2u);
+    assert(strstr(g_flog_mock.logs[1], "[cap] DSC03479.ARW <- slot=55 HNCS_X2D con=+1") != NULL);
+    assert(strstr(g_flog_mock.logs[2], "[cap] DSC03479.JPG <- slot=55 HNCS_X2D con=+1") != NULL);
+    /* CSV 转义与单表头校验 */
+    assert(strstr(g_flog_mock.csv_buf, "\"Hasselblad, \"\"X2D\"\"\"") != NULL);
+    const char *first_hdr = strstr(g_flog_mock.csv_buf, "file,path,slot,");
+    assert(first_hdr != NULL);
+    assert(strstr(first_hdr + 10, "file,path,slot,") == NULL);
+
+    /* 4. 开关持久化与复位 */
+    assert(!zvp_filter_log_toggle(&ctx));
+    assert(g_flog_mock.has_cfg);
+    zvp_filter_log_ctx_t ctx2;
+    assert(zvp_filter_log_init(&ctx2, &ops) == 0);
+    assert(!ctx2.enabled);
+    zvp_filter_log_note_photo_write("A:\\DCIM\\100MSDCF\\DSC03480.JPG", 6);
+    assert(!zvp_filter_log_tick(&ctx2, 5000u));
+    assert(ctx2.recorded_count == 0u);
+
+    assert(zvp_filter_log_reset_factory(&ctx2) == 0);
+    assert(ctx2.enabled);
+    assert(!g_flog_mock.has_cfg);
+    zvp_filter_log_shutdown(&ctx2);
+    zvp_filter_log_shutdown(&ctx);
+    printf("  [OK] test_filter_log_pipeline\n");
+}
+#endif /* ZVP_FEAT_FILTER_LOG */
+
+static void test_skip_sq_mode_remap(void)
+{
+    zvp_input_state_t st;
+    zvp_input_init(&st, ZVP_KEY_C1_DEFAULT);
+    assert(!st.skip_sq_enabled);
+
+    uint8_t fix_cat = 0xFFu;
+    bool need_fixup = true;
+
+    /* 1. 关闭状态：拍照(0) / 录像(1) / S&Q(2) 均原样透传且不做备份修正 */
+    assert(zvp_input_remap_shooting_mode(false, 0u, &fix_cat, &need_fixup) == 0u);
+    assert(!need_fixup);
+    assert(zvp_input_remap_shooting_mode(false, 1u, &fix_cat, &need_fixup) == 1u);
+    assert(!need_fixup);
+    assert(zvp_input_remap_shooting_mode(false, 2u, &fix_cat, &need_fixup) == 2u);
+    assert(!need_fixup);
+
+    /* 2. 开启状态：拍照(0)->0(进录像)，录像(1)->2(直切拍照并修正0x01071d27=0)，S&Q(2)->2(安全退出回拍照) */
+    zvp_input_set_skip_sq_enabled(&st, true);
+    assert(st.skip_sq_enabled);
+
+    assert(zvp_input_remap_shooting_mode(st.skip_sq_enabled, 0u, &fix_cat, &need_fixup) == 0u);
+    assert(!need_fixup);
+
+    fix_cat = 0xFFu;
+    need_fixup = false;
+    assert(zvp_input_remap_shooting_mode(st.skip_sq_enabled, 1u, &fix_cat, &need_fixup) == 2u);
+    assert(need_fixup && fix_cat == 0u);
+
+    assert(zvp_input_remap_shooting_mode(st.skip_sq_enabled, 2u, &fix_cat, &need_fixup) == 2u);
+    assert(!need_fixup);
+
+    /* 空指针安全 */
+    assert(zvp_input_remap_shooting_mode(true, 1u, NULL, NULL) == 2u);
+
+    zvp_input_set_skip_sq_enabled(&st, false);
+    assert(!st.skip_sq_enabled);
+    printf("  [OK] test_skip_sq_mode_remap\n");
+}
+
 int main(void)
 {
     test_gate_logic();
+#if ZVP_FEAT_WIFI5G
     test_wifi5g_cn_lazy_patch_and_recovery();
     test_wifi5g_byte_mismatch_guard();
     test_wifi5g_dirty_backup_self_heal();
+#endif
     test_input_c1_and_flip();
+    test_skip_sq_mode_remap();
     test_mini_widget_touch_isolation();
+#if ZVP_FEAT_SOUND
     test_sound_wav_and_f0_conversion();
+#endif
     test_full_recovery_callback();
     test_boot_guard_and_backup_rollback();
+#if ZVP_FEAT_ASPECT
     test_aspect_ratio_layout_and_state();
-    test_craw_logic();
-    test_craw_drainer_and_audio_ring();
+#endif
+#if ZVP_FEAT_LUT
     test_lut_core_and_bundle();
     test_lut_param_bounds_and_set_value();
     test_lut_grain_soft_and_v2_migration();
@@ -4571,19 +10461,91 @@ int main(void)
     test_lut_dyn_chroma_compensation();
     test_lut_negative_contrast_curve();
     test_lut_strength_blend_coef8_sat_wb_split_v4_migration();
+    test_lut_p0_color_engine_upgrades();
+    test_lut_p1_orthogonality_and_adaptive_dyn_coef();
+#endif
+#if ZVP_FEAT_NATIVE_TOUCH
     test_menu_touch_logic();
+    test_menu_touch_top_layer();
+    test_menu_touch_pb_visible();
+#endif
+#if ZVP_FEAT_COLOR_CAL
     test_color_cal_logic();
     test_color_cal_source_templates();
     test_color_cal_multi_brightness();
+    test_color_cal_sunny_persistence();
+    test_color_cal_boot_reapply();
     test_color_cal_monitor_lut_slog();
+    test_color_cal_falsecolor();
+#endif
+#if ZVP_FEAT_SOUND
     test_shutter_burst_exposure_logic();
+#endif
+#if ZVP_FEAT_PALETTE
     test_palette_and_multi_float_touch();
+#endif
     test_fn_long_press_palette_and_short_replay();
     test_full_reset_completeness();
+#if ZVP_FEAT_ZOOM_LEVER
     test_zoom_lever_remap();
+    test_mode_dial_lever_edges();
+    test_mode_dial_arming_keeps_inflight_zoom_route();
+#endif
+#if ZVP_FEAT_LUT
+    test_lut_drawer_swipe_gates_and_keys();
+#endif
+#if ZVP_FEAT_HIRES
     test_hires_49k_oversample_and_guards();
     test_hires_writer_container_hook();
     test_opengate_32_modes_and_guards();
+#endif
+#if ZVP_FEAT_SAFETY_SHUTTER
+    test_safety_shutter_logic();
+#endif
+#if ZVP_FEAT_FOCUS_BRACKET
+    test_focus_bracketing_logic();
+    test_focus_bracket_release_after_exposure();
+    test_focus_bracket_preset_points();
+    test_focus_bracket_preset_add_af_switch();
+    test_focus_bracket_auto_bracket();
+#endif
+#if ZVP_FEAT_FILM_BRACKET
+    test_film_bracket_temp_slot_zero_flash_wear();
+    test_film_bracket_three_shot_cycle_and_rearm();
+    test_film_bracket_two_shot_mode();
+    test_film_bracket_cancel_playback_recording();
+    test_film_bracket_timeouts_and_faults();
+    test_film_bracket_mutex_and_config();
+#endif
+#if ZVP_FEAT_DOUBLE_EXP
+    test_dexp_blend_math();
+    test_dexp_ghost_orientation_and_alpha();
+    test_dexp_jpeg_roundtrip_and_exif();
+    test_dexp_state_machine_and_fallback();
+#endif
+#if ZVP_FEAT_PB_FOCUS
+    test_pb_focus_makernote();
+    test_pb_focus_display_deg();
+    test_pb_focus_default_frame_swap();
+    test_pb_focus_enabled_gate();
+    test_pb_focus_prefs_default();
+    test_pb_focus_live_rot_index();
+    test_pb_focus_bare_ifd_makernote();
+    test_pb_focus_path_filters_and_companion_raw();
+    test_pb_focus_reopen_skip_and_remove_quiet();
+#endif
+    test_zoom_bk_dirty_mask_and_movie_key_protection();
+#if ZVP_FEAT_POSE_GUIDE
+    test_pose_rle_roundtrip_and_crc();
+    test_pose_render_colors_alphas_mirror_portrait_outline();
+    test_pose_jpg_auto_extract_and_sd_loading();
+    test_pose_memory_lifecycle_mutex_and_zoom_lever();
+    test_pose_multi_angle_groups();
+    test_pose_sd_bundle_ram_cache_zero_io();
+#endif
+#if ZVP_FEAT_FILTER_LOG
+    test_filter_log_pipeline();
+#endif
     printf("[通过] zvp 全部核心逻辑单元测试通过！\n");
     return 0;
 }

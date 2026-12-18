@@ -1422,16 +1422,16 @@ void zvp_sound_scan(zvp_sound_mgr_t *mgr)
     }
 
     uint32_t sd_count = mgr->count;
-    add_item(mgr, ZVP_TR("内置: 苏哈", "Built-in: Suha", "Có sẵn: Suha"), "", true, 0u);
-    add_item(mgr, ZVP_TR("内置: 传奇连拍王", "Built-in: BurstKing", "Có sẵn: BurstKing"), "", true, 1u);
+    add_item(mgr, ZVP_TR("内置: 苏哈", "Built-in: Suha", "Có sẵn: Suha", "内蔵: Suha", "ในตัว: Suha"), "", true, 0u);
+    add_item(mgr, ZVP_TR("内置: 传奇连拍王", "Built-in: BurstKing", "Có sẵn: BurstKing", "内蔵: BurstKing", "ในตัว: BurstKing"), "", true, 1u);
 
     if (sd_count > 0u) {
         snprintf(mgr->last_source_label, sizeof(mgr->last_source_label),
-                 ZVP_TR("SD卡 %u 个 + 内置 %u 个", "SD %u + Built-in %u", "SD %u + có sẵn %u"),
+                 ZVP_TR("SD卡 %u 个 + 内置 %u 个", "SD %u + Built-in %u", "SD %u + có sẵn %u", "SD %u 件 + 内蔵 %u 件", "SD %u + ในตัว %u"),
                  (unsigned)sd_count, (unsigned)(mgr->count - sd_count));
     } else {
         snprintf(mgr->last_source_label, sizeof(mgr->last_source_label),
-                 "%s", ZVP_TR("仅内置预设 (未发现SD WAV)", "Built-in only (No SD WAV)", "Chỉ có âm cài sẵn (thẻ thiếu WAV)"));
+                 "%s", ZVP_TR("仅内置预设 (未发现SD WAV)", "Built-in only (No SD WAV)", "Chỉ có âm cài sẵn (thẻ thiếu WAV)", "内蔵のみ (SDにWAVなし)", "เฉพาะในตัว (ไม่พบ WAV บน SD)"));
 #if !defined(_WIN32) && !defined(ZVP_HOST_TEST)
         if (!mgr->override_dir[0] &&
             __atomic_fetch_add(&g_fsys_probe_count, 1u, __ATOMIC_RELAXED) < 3u) {

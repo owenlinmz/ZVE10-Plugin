@@ -1,0 +1,233 @@
+name: Release Full & Lite Builds
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "仅构建并上传 Artifacts，不创建 GitHub Release"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  host-tests:
+    name: Host Tests (${{ matrix.profile }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [FULL, LITE]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: Init LVGL submodule
+        run: git submodule update --init --depth 1 third_party/lvgl
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build
+
+      - name: Build & run ctest
+        run: |
+          cmake -G Ninja -B build-host -DZVP_BUILD_HOST_TESTS=ON -DZVP_PROFILE=${{ matrix.profile }}
+          cmake --build build-host -j"$(nproc)"
+          ctest --test-dir build-host --output-on-failure
+
+  build-arm:
+    name: ARM Build (${{ matrix.profile }} / ${{ matrix.lang }})
+    needs: host-tests
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - profile: FULL
+            slug: full
+            lang: zh
+            lang_flags: "-DZVP_LANG_EN=OFF -DZVP_LANG_VI=OFF -DZVP_LANG_JA=OFF -DZVP_LANG_TH=OFF"
+          - profile: FULL
+            slug: full
+            lang: en
+            lang_flags: "-DZVP_LANG_EN=ON -DZVP_LANG_VI=OFF -DZVP_LANG_JA=OFF -DZVP_LANG_TH=OFF"
+          - profile: FULL
+            slug: full
+            lang: vi
+            lang_flags: "-DZVP_LANG_EN=OFF -DZVP_LANG_VI=ON -DZVP_LANG_JA=OFF -DZVP_LANG_TH=OFF"
+          - profile: FULL
+            slug: full
+            lang: ja
+            lang_flags: "-DZVP_LANG_EN=OFF -DZVP_LANG_VI=OFF -DZVP_LANG_JA=ON -DZVP_LANG_TH=OFF"
+          - profile: FULL
+            slug: full
+            lang: th
+            lang_flags: "-DZVP_LANG_EN=OFF -DZVP_LANG_VI=OFF -DZVP_LANG_JA=OFF -DZVP_LANG_TH=ON"
+          - profile: LITE
+            slug: lite
+            lang: zh
+            lang_flags: "-DZVP_LANG_EN=OFF -DZVP_LANG_VI=OFF -DZVP_LANG_JA=OFF -DZVP_LANG_TH=OFF"
+          - profile: LITE
+            slug: lite
+            lang: en
+            lang_flags: "-DZVP_LANG_EN=ON -DZVP_LANG_VI=OFF -DZVP_LANG_JA=OFF -DZVP_LANG_TH=OFF"
+          - profile: LITE
+            slug: lite
+            lang: vi
+            lang_flags: "-DZVP_LANG_EN=OFF -DZVP_LANG_VI=ON -DZVP_LANG_JA=OFF -DZVP_LANG_TH=OFF"
+          - profile: LITE
+            slug: lite
+            lang: ja
+            lang_flags: "-DZVP_LANG_EN=OFF -DZVP_LANG_VI=OFF -DZVP_LANG_JA=ON -DZVP_LANG_TH=OFF"
+          - profile: LITE
+            slug: lite
+            lang: th
+            lang_flags: "-DZVP_LANG_EN=OFF -DZVP_LANG_VI=OFF -DZVP_LANG_JA=OFF -DZVP_LANG_TH=ON"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: Init LVGL submodule
+        run: git submodule update --init --depth 1 third_party/lvgl
+
+      - name: Install ARM soft-float toolchain & tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-arm-linux-gnueabi \
+            g++-arm-linux-gnueabi \
+            cmake \
+            ninja-build \
+            python3-pyelftools \
+            zip
+
+      - name: Cross-compile libzve10plugin.so
+        run: |
+          cmake -G Ninja -B build-arm \
+            -DCMAKE_TOOLCHAIN_FILE=cmake/zve10_arm_soft.cmake \
+            -DZVP_PROFILE=${{ matrix.profile }} \
+            ${{ matrix.lang_flags }} | tee cmake-arm-config.log
+          cmake --build build-arm --target zve10plugin -j"$(nproc)"
+
+      - name: Verify ELF / ARMv7 soft-float / GLIBC <= 2.11.2 ABI
+        run: |
+          python3 tools/verify_elf_abi.py build-arm/libzve10plugin.so | tee abi-verify.log
+
+      - name: Package release assets
+        env:
+          PROFILE: ${{ matrix.profile }}
+          SLUG: ${{ matrix.slug }}
+          LANG_CODE: ${{ matrix.lang }}
+        run: |
+          TAG_LABEL="${GITHUB_REF_NAME}"
+          mkdir -p stage release-out
+          cp build-arm/libzve10plugin.so stage/libzve10plugin.so
+
+          SO_BYTES="$(stat -c '%s' stage/libzve10plugin.so)"
+          SO_SHA256="$(sha256sum stage/libzve10plugin.so | awk '{print $1}')"
+          FEAT_LINE="$(grep '\[ZVP\] Profile=' cmake-arm-config.log | tail -n1 || true)"
+
+          cat > stage/build_manifest.txt <<EOF
+          ZVE10-Plugin Official Release Build
+          ===================================
+          Version:     ${TAG_LABEL}
+          Commit:      $(git rev-parse HEAD)
+          Build Time:  $(date -u '+%Y-%m-%d %H:%M:%S UTC')
+          Profile:     ${PROFILE}
+          Language:    ${LANG_CODE}
+          Output File: libzve10plugin.so
+          File Size:   ${SO_BYTES} bytes
+          SHA256:      ${SO_SHA256}
+
+          Resolved Features:
+          ${FEAT_LINE}
+
+          ABI Verification:
+          $(cat abi-verify.log)
+          EOF
+
+          cp stage/libzve10plugin.so "release-out/libzve10plugin-${SLUG}-${LANG_CODE}.so"
+          (cd stage && zip -9 "../release-out/zve10-plugin-${SLUG}-${LANG_CODE}.zip" libzve10plugin.so build_manifest.txt)
+          echo "| \`${PROFILE}\` | \`${LANG_CODE}\` | \`${SO_BYTES}\` | \`${SO_SHA256}\` |" > "release-out/row-${SLUG}-${LANG_CODE}.md"
+
+      - name: Upload variant assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.slug }}-${{ matrix.lang }}
+          path: release-out/*
+          retention-days: 30
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: build-arm
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: all-assets
+
+      - name: Generate unified SHA256SUMS & release notes
+        run: |
+          cd all-assets
+          sha256sum *.so *.zip | sort > SHA256SUMS.txt
+
+          cat > ../release-notes.md <<'EOF'
+          ## ZVE10-Plugin Prebuilt Binaries (Full & Lite)
+
+          - **Full (`full`)**: All 18 feature modules enabled (LUT V2/V1, Color Pad + Fn long-press, Color Cal, Aspect Mask, Pose Guide, Playback Focus Box, HiRes/OpenGate, Safety Shutter, Focus/Film Bracketing, Double Exposure, Video Metadata Sidecar, Filter Record, Custom Shutter Sound, Zoom Lever / Virtual Mode Dial, CN 5GHz Wi-Fi, Native Menu/Fn Touch).
+          - **Lite (`lite`)**: Core runtime + LUT (V2 & V1 bundles, left-edge swipe drawer, `Fn` key 100% stock passthrough) + Color Calibration / Monitor LUT + Native Menu/Fn Touch.
+          - Need a different combination? Use the **Actions -> Custom Plugin Build** workflow to build a custom `.so` directly in GitHub Actions.
+
+          | Profile | Language | Size (bytes) | SHA256 (`libzve10plugin.so`) |
+          | :---: | :---: | ---: | :--- |
+          EOF
+
+          for key in full-zh full-en full-vi full-ja full-th lite-zh lite-en lite-vi lite-ja lite-th; do
+            if [ -f "row-${key}.md" ]; then
+              cat "row-${key}.md" >> ../release-notes.md
+            fi
+          done
+          rm -f row-*.md
+
+          cat ../release-notes.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Create or update GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') && !(github.event_name == 'workflow_dispatch' && inputs.dry_run)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          PRERELEASE_FLAG=""
+          EDIT_PRERELEASE_FLAG="--prerelease=false"
+          case "$TAG" in
+            *-*)
+              PRERELEASE_FLAG="--prerelease"
+              EDIT_PRERELEASE_FLAG="--prerelease=true"
+              ;;
+          esac
+          if gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" all-assets/* --repo "$GH_REPO" --clobber
+            gh release edit "$TAG" --repo "$GH_REPO" --notes-file release-notes.md "$EDIT_PRERELEASE_FLAG"
+          else
+            gh release create "$TAG" all-assets/* \
+              --repo "$GH_REPO" \
+              --title "ZVE10-Plugin ${TAG}" \
+              --notes-file release-notes.md \
+              ${PRERELEASE_FLAG}
+          fi

@@ -27,6 +27,9 @@ bool zvp_capture_probe_is_enabled(void);
 /* 在开机稳定后（如看门狗解除后）再打开底层 OSAL C 原语采集，避开开机初始化喷发 */
 void zvp_capture_probe_arm_osal(void);
 
+/* 静态照片写卡 (MprIf::WriteStill) 单调递减序列号（始终启用，供对焦包围精确同步成片） */
+uint32_t zvp_capture_get_write_still_seq(void);
+
 #ifdef __cplusplus
 }
 #endif

@@ -58,7 +58,7 @@
  *   - 0..10  : 4.9K 1080p/4K 核心位点 (SSYC 0x2d7 / AIC 仲裁优先级 / APL0 / IMOLA / row 0 / sub 0)
  *   - 11..16 : .bss SSYC HD 3 组缓冲槽 (0x295 -> 0x2d9, comp=1 -> 0，仅 HD 4:2:2 使用)
  *   - 17..25 : HD rows 12/13/14 (29.97p / 25p / 23.98p) 与副表
- *   - 26..31 : 4K rows 1/4 (25p / 23.98p) 与副表（在 HD 4:2:2 模式下防误录联动）
+ *   - 26..31 : 4K rows 1/4 (25p / 23.98p) 与副表（4.9K 全帧率 29.97p/25p/23.98p 及 HD 4:2:2 同步）
  *   - 32     : Sequence_Movie RecInfo+0x6EA/0x6EC 容器宽高钳位（宽==3840时写入 1920x1080，匹配 APL0=1 码流） */
 static const zvp_hires_site_t k_hires_sites[ZVP_HIRES_SITE_COUNT] = {
     /* 0. SSYC 0x2d7 4K 缓冲表 comp=1 -> comp=0（保持 7.92MiB 池大小） */
@@ -446,7 +446,7 @@ void zvp_hires_init(zvp_hires_ctx_t *ctx, const zvp_hires_platform_ops_t *ops)
     ctx->last_err = ZVP_HIRES_ERR_NONE;
     ctx->last_err_site = -1;
     snprintf(ctx->status_msg, sizeof(ctx->status_msg), "%s",
-             ZVP_TR("未开启 · 保持原厂状态", "Off · Stock", "Tắt · Gốc"));
+             ZVP_TR("未开启 · 保持原厂状态", "Off · Stock", "Tắt · Gốc", "切 · 純正設定を維持", "ปิด · ใช้ค่าเดิม"));
     ctx->initialized = true;
     __atomic_store_n(&s_active_hires_ctx, ctx, __ATOMIC_RELEASE);
     if (ctx->ops.find_module_base && ctx->ops.read_mem && ctx->ops.write_mem) {
@@ -478,22 +478,35 @@ static const uint8_t *hires_want_bytes(const zvp_hires_site_t *s,
         return s->stock;
     }
 
-    /* 4.9K -> 4K 150M: 仅改 row 0 码率位点 7/8/9，其余全数保留原厂 */
+    /* 4.9K -> 4K 150M: 改写 4K rows 0/1/4 (29.97p/25p/23.98p) 码率位点 7/8/9/27/30，其余保留原厂 */
     if (!d.is_hd && d.is_4k_out) {
-        return (idx == 7u || idx == 8u || idx == 9u) ? s->patched : s->stock;
+        if (idx == 7u || idx == 8u || idx == 9u) {
+            return s->patched;
+        }
+        if (hires_site_is_4k_extra_rate20(idx)) {
+            return k_rate20_tiers[d.tier];
+        }
+        return s->stock;
     }
 
-    /* 4.9K -> 1080p 8/10-bit 4:2:2: 操作核心位点 0..10 与 MP4 容器宽高钳位位点 32 */
+    /* 4.9K -> 1080p 8/10-bit 4:2:2: 核心位点 0..10 + 4K rows 1/4 (25p/23.98p, 26..31) + MP4 容器宽高钳位 32 */
     if (!d.is_hd) {
-        if (idx >= ZVP_HIRES_CORE_SITE_COUNT && idx != ZVP_HIRES_MP4_DIM_SITE) {
-            return s->stock;
+        if (idx <= 5u || idx == ZVP_HIRES_MP4_DIM_SITE) {
+            return s->patched;
+        }
+        if (idx == 6u || hires_site_is_4k_extra_prof(idx)) {
+            return d.is_10b ? k_prof_10b422 : k_prof_8b422;
+        }
+        if (idx == 10u || hires_site_is_4k_extra_sub(idx)) {
+            return d.is_10b ? k_sub_10b422 : k_sub_8b422;
         }
         if (idx == 7u || idx == 8u || idx == 9u) {
             return hires_row0_rate_want(idx, d.tier, s);
         }
-        if (!d.is_10b && idx == 6u)  return k_prof_8b422;
-        if (!d.is_10b && idx == 10u) return k_sub_8b422;
-        return s->patched;
+        if (hires_site_is_4k_extra_rate20(idx)) {
+            return k_rate20_tiers[d.tier];
+        }
+        return s->stock;
     }
 
     /* HD 8-bit 4:2:0 (100/150/200M): 不碰 4K、AIC、APL0、IMOLA 与 SSYC .bss，仅改 HD rows 12..14 */
@@ -536,7 +549,7 @@ static void hires_format_status(zvp_hires_ctx_t *ctx, zvp_hires_mode_t mode)
 {
     if (mode == ZVP_HIRES_MODE_OFF) {
         snprintf(ctx->status_msg, sizeof(ctx->status_msg),
-                 ZVP_TR("已关闭 · 已恢复原厂参数", "Off · Stock restored", "Tắt · Khôi phục gốc"));
+                 ZVP_TR("已关闭 · 已恢复原厂参数", "Off · Stock restored", "Tắt · Khôi phục gốc", "切 · 純正パラメータ復元済", "ปิด · คืนค่าเดิมแล้ว"));
         return;
     }
     hires_mode_desc_t d;
@@ -546,13 +559,13 @@ static void hires_format_status(zvp_hires_ctx_t *ctx, zvp_hires_mode_t mode)
     static const char *const k_rate_s[4] = { "50M", "100M", "150M", "200M" };
     if (!d.is_hd && d.is_4k_out) {
         snprintf(ctx->status_msg, sizeof(ctx->status_msg),
-                 ZVP_TR("已开启 4K 8bit 420 150M (3/%u)", "Active 4K 8bit 420 150M (3/%u)", "Bật 4K 8b 420 150M (3/%u)"),
-                 (unsigned)ZVP_HIRES_CORE_SITE_COUNT);
+                 ZVP_TR("已开启 4K 8bit 420 150M (5/%u)", "Active 4K 8bit 420 150M (5/%u)", "Bật 4K 8b 420 150M (5/%u)", "有効 4K 8bit 420 150M (5/%u)", "เปิด 4K 8bit 420 150M (5/%u)"),
+                 (unsigned)ZVP_HIRES_SITE_COUNT);
         return;
     }
     const char *tag = d.is_hd ? "HD" : "1080p";
     snprintf(ctx->status_msg, sizeof(ctx->status_msg),
-             ZVP_TR("已开启 %s %ubit %s %s", "Active %s %ubit %s %s", "Bật %s %ub %s %s"),
+             ZVP_TR("已开启 %s %ubit %s %s", "Active %s %ubit %s %s", "Bật %s %ub %s %s", "有効 %s %ubit %s %s", "เปิด %s %ubit %s %s"),
              tag,
              d.is_10b ? 10u : 8u,
              d.is_422 ? "422" : "420",
@@ -568,7 +581,7 @@ int zvp_hires_set_mode(zvp_hires_ctx_t *ctx, zvp_hires_mode_t mode)
         ctx->last_err = ZVP_HIRES_ERR_NO_OPS;
         ctx->last_err_site = -1;
         snprintf(ctx->status_msg, sizeof(ctx->status_msg), "%s",
-                 ZVP_TR("内存读写接口未就绪", "Phys I/O not ready", "I/O vật lý chưa sẵn sàng"));
+                 ZVP_TR("内存读写接口未就绪", "Phys I/O not ready", "I/O vật lý chưa sẵn sàng", "物理メモリI/O未準備", "I/O หน่วยความจำไม่พร้อม"));
         return -ENODEV;
     }
 
@@ -576,7 +589,7 @@ int zvp_hires_set_mode(zvp_hires_ctx_t *ctx, zvp_hires_mode_t mode)
         ctx->last_err = ZVP_HIRES_ERR_ORIL_HDR;
         ctx->last_err_site = -1;
         snprintf(ctx->status_msg, sizeof(ctx->status_msg), "%s",
-                 ZVP_TR("ORIL 版本指纹不匹配，已拒写", "ORIL mismatch, aborted", "Sai ORIL, đã dừng"));
+                 ZVP_TR("ORIL 版本指纹不匹配，已拒写", "ORIL mismatch, aborted", "Sai ORIL, đã dừng", "ORIL 不一致のため中止", "ORIL ไม่ตรง ยกเลิก"));
         return -EINVAL;
     }
 
@@ -597,7 +610,7 @@ int zvp_hires_set_mode(zvp_hires_ctx_t *ctx, zvp_hires_mode_t mode)
             ctx->last_err = ZVP_HIRES_ERR_PREFLIGHT;
             ctx->last_err_site = (int32_t)i;
             snprintf(ctx->status_msg, sizeof(ctx->status_msg),
-                     ZVP_TR("预检字节不匹配 (#%d)，已拒写", "Preflight mismatch (#%d)", "Sai dữ liệu ban đầu (#%d)"),
+                     ZVP_TR("预检字节不匹配 (#%d)，已拒写", "Preflight mismatch (#%d)", "Sai dữ liệu ban đầu (#%d)", "事前検証不一致 (#%d)", "ตรวจสอบไม่ผ่าน (#%d)"),
                      (int)i);
             return -EFAULT;
         }
@@ -627,8 +640,8 @@ int zvp_hires_set_mode(zvp_hires_ctx_t *ctx, zvp_hires_mode_t mode)
             ctx->last_err_site = (int32_t)i;
             ctx->last_written = written;
             snprintf(ctx->status_msg, sizeof(ctx->status_msg),
-                     rb_ok ? ZVP_TR("写入校验失败 (#%u)，已回滚", "Write fail (#%u), rolled back", "Lỗi ghi (#%u), đã hoàn tác")
-                           : ZVP_TR("写入与回滚失败 (#%u)", "Write & rollback fail (#%u)", "Lỗi ghi và hoàn tác (#%u)"),
+                     rb_ok ? ZVP_TR("写入校验失败 (#%u)，已回滚", "Write fail (#%u), rolled back", "Lỗi ghi (#%u), đã hoàn tác", "書込検証失敗 (#%u)・復元済", "เขียนพลาด (#%u) คืนค่าแล้ว")
+                           : ZVP_TR("写入与回滚失败 (#%u)", "Write & rollback fail (#%u)", "Lỗi ghi và hoàn tác (#%u)", "書込および復元失敗 (#%u)", "เขียนและคืนค่าพลาด (#%u)"),
                      (unsigned)i);
             return wrc;
         }
@@ -825,17 +838,12 @@ int zvp_hires_shutdown(zvp_hires_ctx_t *ctx)
 
 zvp_movie_spec_t zvp_hires_required_movie_spec(uint8_t hires_mode, uint8_t og_mode)
 {
-    /* Open Gate / 全幅合并采样帧率优先级最高 (Mode 10 决定 24p vs 25/30p) */
-    if (og_mode == 2u /* ZVP_OPENGATE_MODE_2K_FULL_24P */ ||
-        og_mode == 4u /* ZVP_OPENGATE_MODE_BINNING_24P */) {
+    /* 全幅合并采样帧率优先级最高 (Mode 10 决定 24p vs 25/30p) */
+    if (og_mode == 4u /* ZVP_OPENGATE_MODE_BINNING_24P */) {
         return ZVP_MOVIE_SPEC_HD_24P;
     }
-    if (og_mode == 3u /* ZVP_OPENGATE_MODE_2K_FULL_30P */ ||
-        og_mode == 5u /* ZVP_OPENGATE_MODE_BINNING_30P */) {
+    if (og_mode == 5u /* ZVP_OPENGATE_MODE_BINNING_30P */) {
         return ZVP_MOVIE_SPEC_HD_30P;
-    }
-    if (og_mode == 1u /* ZVP_OPENGATE_MODE_51K_32 */) {
-        return ZVP_MOVIE_SPEC_4K_30P;
     }
 
     zvp_hires_mode_t hm = (zvp_hires_mode_t)hires_mode;

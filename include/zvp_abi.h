@@ -127,14 +127,23 @@ typedef struct zvp_infra_input_event {
 #define ZVP_KEY_ZOOM_W_AUX           0x15010214u /* 变焦拨杆 W 端伴生辅码 (+2~3ms) */
 #define ZVP_KEY_PEAKING              0x150102D0u /* KEY_TACT_PEAKING (0x70ce) */
 #define ZVP_KEY_ZEBRA                0x150102E0u /* KEY_TACT_ZEBRA (0x70cf) */
-#define ZVP_KEY_CUSTOM2              0x15010320u /* KEY_TACT_CUSTOM2 (0x70e7) 虚拟 C2 */
-#define ZVP_KEY_CUSTOM3              0x15010350u /* KEY_TACT_CUSTOM3 (0x70ec) 虚拟 C3 */
-#define ZVP_KEY_CUSTOM4              0x150103A0u /* KEY_TACT_CUSTOM4 (未占用虚拟按键槽 B) */
-#define ZVP_KEY_EXP_MODE             0x150104B0u /* KEY_TACT_EXPOSURE_MODE (0x7100) 模式切换 */
+#define ZVP_KEY_CUSTOM2              0x15010320u /* 已失效：ZV-E10 活跃 getFuncEvent 表无此键 */
+#define ZVP_KEY_CUSTOM3              0x15010350u /* 已失效：ZV-E10 活跃 getFuncEvent 表无此键 */
+#define ZVP_KEY_CUSTOM4              0x150103A0u /* KEY_TACT_CUSTOM4 虚拟槽 0（ZV-E10 无物理 C4 键，活跃表命中） */
+#define ZVP_KEY_VSLOT_B              0x150103B0u /* 虚拟槽 1（镜头 Focus Hold 键 hw=0x0f000004，活跃表命中，仅双功能占用时按需启用） */
+#define ZVP_KEY_EXP_MODE             0x150104B0u /* KEY_TACT_EXPOSURE_MODE (0x7100) 模式切换（活跃表无此键） */
 
-/* 自定义键 Backup ID 映射（viewUnified2.so 0x2f9d9a..0x2f9e92 与 TriggerTable 实证）：
+/* 虚拟槽位存活实证（viewUnified2.so 0xc47258，206 项 × 0xfc 字节的 getFuncEvent 缓存表）：
+ * 每项首字为 keycode|state，同一按键有 state 1/2/4 三条。
+ *   ✅ 0x150103A0 (C4，机身无物理键) / 0x150103B0 (镜头 Focus Hold 键 hw=0x0f000004，按需作为槽 1)
+ *   ⛔ 0x150104C0 (hw=0x01f0, 0x010709A7/0x01071CE7) 为机顶独立 MOVIE 录像物理键，严禁插件触碰或改写！
+ *   ❌ 0x15010120 (AEL) / 0x15010320 (C2) / 0x15010350 (C3) / 0x150102A0 (C1) / 0x150104B0
+ * 写 Backup 只能激活表内槽位，表外的槽位按下永远没有事件 —— 这就是
+ * 「放大对焦 / 曝光模式 / 虚拟 C2 / 虚拟 C3 全失效」的根因。 */
+
+/* 自定义键 Backup ID 映射（viewUnified2.so 0x2f9f10..0x2fa040 与 TriggerTable 实证）：
  * ZV-E10 无 AEL/AFMF/C4 物理键，仅通过 RAM Backup_write 激活 TriggerTable 自定义功能 */
-#define ZVP_BKID_KEY_AEL_STILL       0x01070671u /* prop 0x08810021 -> 0x15010120 */
+#define ZVP_BKID_KEY_AEL_STILL       0x01070671u /* 已失效槽位，仅保留供日志对照 */
 #define ZVP_BKID_KEY_AEL_MOVIE       0x01071998u
 #define ZVP_BKID_KEY_AFMF_STILL      0x01070672u /* prop 0x08810020 -> 0x15010110 */
 #define ZVP_BKID_KEY_AFMF_MOVIE      0x01071999u
@@ -142,10 +151,13 @@ typedef struct zvp_infra_input_event {
 #define ZVP_BKID_KEY_C4_MOVIE        0x010719A7u
 #define ZVP_BKID_KEY_C1_STILL        0x01070C71u
 #define ZVP_BKID_KEY_C1_MOVIE        0x0107199Cu
-#define ZVP_BKID_KEY_C2_STILL        0x01070C72u
+#define ZVP_BKID_KEY_C2_STILL        0x01070C72u /* 已失效槽位 */
 #define ZVP_BKID_KEY_C2_MOVIE        0x0107199Fu
-#define ZVP_BKID_KEY_C3_STILL        0x010713C6u
+#define ZVP_BKID_KEY_C3_STILL        0x010713C6u /* 已失效槽位 */
 #define ZVP_BKID_KEY_C3_MOVIE        0x0107199Eu
+/* 虚拟槽 1 的 Backup ID（镜头 Focus Hold 键，viewUnified2.so prop 0x0881002d -> hw 0x0f000004） */
+#define ZVP_BKID_KEY_VSLOT_B_STILL   0x01071741u /* -> 0x150103B0 */
+#define ZVP_BKID_KEY_VSLOT_B_MOVIE   0x0107199Au
 
 /* Sony viewUnified2 Backup 存储层自定义键 FuncID（FW 2.02/2.03 通用；勿填 CautionConfig UI 枚举值）
  * 实证来源：viewUnified2.so (0x42c6d4 getFuncEvent -> t_c4 0xd55e0c / t_ael 0xd56738 与
@@ -163,7 +175,29 @@ typedef struct zvp_infra_input_event {
 #define ZVP_CUST_FID_PEAKING_S       0xA9u /* Still 峰值开关 PeakingDisplaySel (ui=0x69 -> bk=0xA9) */
 #define ZVP_CUST_FID_ZEBRA_S         0xA8u /* Still 斑马纹开关 ZebraDisplaySel (ui=0x6A -> bk=0xA8) */
 
-/* ZV-E10 控制拨轮 / 机顶波轮事件码（正向与 180° 翻转态） */
+/* 原厂「自定义操作 → 自定义键」高频功能 FuncID（viewUnified2.so 0x6fa68c / 0x6ff8f0 + 0xd55e0c 实证）：
+ * 实证说明：原厂自定义键 FuncID 由 getFuncEvent (0xd55e0c t_c4 / 0xd56738 t_ael) 与
+ *           CustomKey 属性映射函数 (0x6fa68c prop=0x181 / 0x6ff8f0 prop=0x196) 直接确定，
+ *           不能按 0xd83c28 数组下标与 CautionConfig 名称表强行对齐。
+ * 说明：0x05 (AFarea) 与 0x43 (AFareaPhase) 在 t_c4/t_ael 均映射相同事件 0x150A00F2/0x150A05D2；
+ *       0x16 (ObjectTracking) -> 0x150A0202 与 0x62 (LockOnAFwCenter) -> 0x150A1102 为不同事件。 */
+#define ZVP_CUST_FID_ISO             0x08u /* ISO 感光度 ISOsensitivity (t_c4=0x150A0122) */
+#define ZVP_CUST_FID_EXP_COMP        0x01u /* 曝光补偿 ExposureComp (t_c4=0x150A00B2) */
+#define ZVP_CUST_FID_METERING        0x09u /* 测光模式 Meteringmode (t_c4=0x150A0132) */
+#define ZVP_CUST_FID_DRIVE_MODE      0x02u /* 驱动模式 Drivemode (t_c4=0x150A00C2) */
+#define ZVP_CUST_FID_CREATIVE_STYLE  0x0Du /* 创意风格 CreativeStyle (t_c4=0x150A0172) */
+#define ZVP_CUST_FID_FOCUS_MODE      0x04u /* 对焦模式 Focusmode (t_c4=0x150A00E2) */
+#define ZVP_CUST_FID_FOCUS_AREA      0x05u /* 对焦区域 AFarea (t_c4=0x150A00F2) */
+#define ZVP_CUST_FID_FACE_DETECT     0x07u /* 人脸检测/笑脸快门 FaceDetectionSmileShutter (t_c4=0x150A0112) */
+#define ZVP_CUST_FID_SOFT_SKIN       0x21u /* 柔肤效果 SoftSkinMode (t_c4=0x150A0512) */
+#define ZVP_CUST_FID_PORTRAIT_FRAME  0x26u /* 肖像构图 PortraitiFraming (t_c4=0x150A02D2) */
+#define ZVP_CUST_FID_LOCK_ON_AF      0x16u /* 对象跟踪 Lock-on AF / ObjectTracking (t_c4=0x150A0202) */
+#define ZVP_CUST_FID_AEL_HOLD        0x12u /* AE 锁定按住 AELHold */
+#define ZVP_CUST_FID_AFMF_HOLD       0x17u /* AF/MF 按住 AFMFHold */
+#define ZVP_CUST_FID_PICTURE_PROFILE 0x61u /* 图像配置文件 PictureProfile (t_c4=0x150A10E2) */
+
+/* ZV-E10 FW 2.03，正常与 180° 翻转事件码。
+ * TOP 为机顶控制拨盘，WHEEL 为中央键外圈。对应关系由 R208 实机操作确认。 */
 #define ZVP_KEY_DIAL_TOP             0x15070030u /* hw 0x10000013 */
 #define ZVP_KEY_DIAL_WHEEL           0x15070040u /* hw 0x10000016 */
 #define ZVP_KEY_DIAL_TOP_R180        0x150700D0u

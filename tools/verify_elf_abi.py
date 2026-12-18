@@ -88,22 +88,42 @@ def main() -> int:
 
         # 检查未定义外部符号，确保没有意外引入相机缺失库或 C++ libstdc++ 依赖
         dynsym = elf.get_section_by_name(".dynsym")
+        versym = elf.get_section_by_name(".gnu.version")
         undef = []
+        internal_undef = []
+        unver_strong_undef = []
         needed = []
         if dyn_sec:
             for tag in dyn_sec.iter_tags():
                 if tag.entry.d_tag == "DT_NEEDED":
                     needed.append(tag.needed)
         if dynsym:
-            for s in dynsym.iter_symbols():
+            for idx, s in enumerate(dynsym.iter_symbols()):
                 if s["st_shndx"] == "SHN_UNDEF" and s.name:
                     undef.append(s.name)
+                    bind = s["st_info"]["bind"]
+                    if bind != "STB_WEAK":
+                        if s.name.startswith("zvp_") or s.name.startswith("_Z"):
+                            internal_undef.append(s.name)
+                        elif versym:
+                            vidx = versym.get_symbol(idx).entry["ndx"]
+                            if vidx == 0:
+                                unver_strong_undef.append(s.name)
 
         print(f"[信息] 文件: {so_path}")
         print(f"[信息] e_flags: 0x{eflags:08x}")
         print(f"[信息] DT_NEEDED: {needed}")
         print(f"[信息] 未定义导入符号 ({len(undef)}): {', '.join(undef[:25])}" +
               (" ..." if len(undef) > 25 else ""))
+
+        if internal_undef:
+            errors.append(
+                f"检测到未解析的内部/Hook强符号 (SHN_UNDEF): {sorted(set(internal_undef))}"
+            )
+        if unver_strong_undef:
+            errors.append(
+                f"检测到无 GLIBC 版本绑定的强未定义符号 (运行时解析失败风险): {sorted(set(unver_strong_undef))}"
+            )
 
         for lib in needed:
             if "stdc++" in lib or "gcc_s" in lib:

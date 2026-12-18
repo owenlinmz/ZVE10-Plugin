@@ -54,6 +54,16 @@ extern "C" {
 #define ZVP_CAL_CFG_VERSION          2u
 
 typedef enum {
+    ZVP_CAL_BRIGHT_MODE_MANUAL = 0, /* 手动档位 (-2..+2) */
+    ZVP_CAL_BRIGHT_MODE_SUNNY  = 1  /* 晴朗天气 (户外高亮) */
+} zvp_cal_bright_mode_t;
+
+#define ZVP_CAL_CFG_BRF_VALID       0x80u /* bright_flags: 已显式保存模式与手动档位 */
+#define ZVP_CAL_CFG_BRF_SUNNY       0x40u /* bright_flags: 1=晴朗模式, 0=手动模式 */
+#define ZVP_CAL_CFG_BRF_FALSE_COLOR 0x20u /* bright_flags: 仅监看伪色模式开关 */
+#define ZVP_CAL_CFG_BRF_MANUAL_MASK 0x07u /* bright_flags: 独立保留手动档位 0..4 (-2..+2) */
+
+typedef enum {
     ZVP_CAL_BRIGHT_M2 = 0,    /* 手动 -2 */
     ZVP_CAL_BRIGHT_M1 = 1,    /* 手动 -1 */
     ZVP_CAL_BRIGHT_0 = 2,     /* 手动  0 (标准) */
@@ -86,13 +96,34 @@ typedef enum {
 } zvp_cal_preset_t;
 
 typedef enum {
-    ZVP_CAL_MON_OFF = 0,        /* 关闭仅监看还原 */
-    ZVP_CAL_MON_SLOG3_CINE = 1, /* S-Log3 / S-Gamut3.Cine -> Rec.709 */
-    ZVP_CAL_MON_SLOG3 = 2,      /* S-Log3 / S-Gamut3 -> Rec.709 */
-    ZVP_CAL_MON_SLOG2 = 3,      /* S-Log2 / S-Gamut -> Rec.709 */
-    ZVP_CAL_MON_HLG = 4,        /* HLG (BT.2100) -> Rec.709 */
-    ZVP_CAL_MON_COUNT = 5
+    ZVP_CAL_MON_OFF = 0,        /* 关闭仅监看还原 (Movie / Still / ITU709 已为显示参考，无需还原) */
+    ZVP_CAL_MON_SLOG3_CINE = 1, /* PP8: S-Log3 / S-Gamut3.Cine -> Rec.709 */
+    ZVP_CAL_MON_SLOG3 = 2,      /* PP9: S-Log3 / S-Gamut3 -> Rec.709 */
+    ZVP_CAL_MON_SLOG2 = 3,      /* PP7: S-Log2 / S-Gamut -> Rec.709 */
+    ZVP_CAL_MON_HLG = 4,        /* PP10: HLG (BT.2020) -> Rec.709 */
+    /* --- 其余 PP 自带伽马的对应还原（对比度归一化近似，非官方 LUT 逐像素复刻） --- */
+    ZVP_CAL_MON_CINE1 = 5,      /* Cine1 -> 709 */
+    ZVP_CAL_MON_CINE2 = 6,      /* Cine2 -> 709 */
+    ZVP_CAL_MON_CINE3 = 7,      /* Cine3 -> 709 */
+    ZVP_CAL_MON_CINE4 = 8,      /* Cine4 -> 709 */
+    ZVP_CAL_MON_ITU709_800 = 9, /* PP4: ITU709(800%) -> 709 */
+    ZVP_CAL_MON_COUNT = 10
 } zvp_cal_monitor_lut_t;
+
+/* 仅监看伪色模式（叠加于当前监看还原曲线，仅改机背 LCD，不写入录制） */
+#define ZVP_CAL_FC_SD_PATH           "A:/ZVP/FALSECOLOR.TXT"
+#define ZVP_CAL_FC_ALT_PATH          "/setting/zvp/false_color.txt"
+
+/* 阈值单位：Rec.709 显示 IRE（0..100，经当前监看还原曲线并按曲线白点归一化后的显示亮度）
+ * 默认阈值：below_black=2 black=10 skin_low=35 skin_high=55 near_clip=75 clip=90 */
+typedef struct zvp_cal_falsecolor_cfg {
+    double below_black; /* < below_black: 紫（黑下） */
+    double black;       /* [below_black, black): 蓝（黑位） */
+    double skin_low;    /* [skin_low, skin_high): 绿（肤色目标） */
+    double skin_high;
+    double near_clip;   /* [near_clip, clip): 黄（近裁切） */
+    double clip;        /* >= clip: 红（裁切） */
+} zvp_cal_falsecolor_cfg_t;
 
 typedef struct zvp_cal_params {
     int8_t vals[ZVP_CAL_PARAM_COUNT];
@@ -130,8 +161,8 @@ typedef struct zvp_cal_cfg_disk {
     uint32_t          version;
     uint8_t           enabled;
     uint8_t           active_bright;
-    uint8_t           monitor_lut; /* zvp_cal_monitor_lut_t (0..4)，旧 v2 文件该字节为 0 */
-    uint8_t           reserved;
+    uint8_t           monitor_lut;  /* zvp_cal_monitor_lut_t (ZVP_CAL_MON_*)，旧 v2 文件该字节为 0 */
+    uint8_t           bright_flags; /* ZVP_CAL_CFG_BRF_*，解耦模式与手动档位，旧 v2 文件该字节为 0 */
     zvp_cal_profile_t profiles[ZVP_CAL_BRIGHT_COUNT];
     uint32_t          crc32;
 } zvp_cal_cfg_disk_t;
@@ -144,6 +175,8 @@ typedef struct zvp_color_cal_platform_ops {
     int (*remove_file)(const char *path);
     int (*get_bright_level)(uint8_t *out_level);
     int (*set_bright_level)(uint8_t level);
+    int (*sync_hw_backup)(void);
+    int (*read_sd_file)(const char *path, void *buf, size_t cap, size_t *out_len);
 } zvp_color_cal_platform_ops_t;
 
 typedef struct zvp_color_cal_ctx {
@@ -153,13 +186,21 @@ typedef struct zvp_color_cal_ctx {
     bool     compare_original; /* 仅内存态“一键对比原色”开关，不覆盖已调参数 */
     bool     cfg_dirty;
     bool     has_hw_bright;
+    bool     hw_bright_sync_pending;
     uint8_t  bright_probe_tries;
+    uint8_t  hw_bright_sync_target;
+    uint8_t  hw_bright_sync_tries;
     uint64_t cfg_dirty_ms;
     uint64_t last_retry_ms;
+    uint64_t hw_bright_sync_next_ms;
 
+    uint8_t           bright_mode;   /* zvp_cal_bright_mode_t: 手动(0) 或 晴朗(1) */
+    uint8_t           manual_bright; /* 0..4 (M2..P2)，与晴朗模式解耦，互不覆盖 */
     uint8_t           active_bright; /* zvp_cal_bright_level_t (0..5) */
     uint8_t           preset_idx;    /* 当前亮度档位激活预设 (与 profiles[active_bright] 同步) */
-    uint8_t           monitor_lut;   /* zvp_cal_monitor_lut_t (0..4) 仅屏显还原 LUT，零污染原片 */
+    uint8_t           monitor_lut;   /* zvp_cal_monitor_lut_t (ZVP_CAL_MON_*) 仅屏显还原 LUT，零污染原片 */
+    bool              false_color;   /* 仅监看伪色模式（叠加于 monitor_lut 还原曲线） */
+    zvp_cal_falsecolor_cfg_t fc_cfg; /* 伪色阈值（Rec.709 IRE，SD 卡配置加载） */
     zvp_cal_params_t  params;        /* 当前亮度档位 8 轴参数 (与 profiles[active_bright] 同步) */
     zvp_cal_profile_t profiles[ZVP_CAL_BRIGHT_COUNT];
 
@@ -174,12 +215,15 @@ typedef struct zvp_color_cal_ctx {
     /* av-cam.bin .data 段 16 对活跃源模板备份与固化状态 */
     bool                 src_probed;
     bool                 src_patched;
+    bool                 src_sync_pending;
     uint8_t              src_active_count;
     uint8_t              src_active[ZVP_CAL_VPH_SRC_COUNT];
     zvp_cal_hw_payload_t src_factory[ZVP_CAL_VPH_SRC_COUNT];
     zvp_cal_hw_payload_t src_applied[ZVP_CAL_VPH_SRC_COUNT];
 
     uint32_t reapply_count;
+    uint8_t  boot_reapply_stage;    /* 0=未安排/已完成, 1..3=冷启动多阶段补刷待执行阶段 */
+    uint64_t boot_reapply_due_ms;   /* 下次冷启动补刷触发时间 */
     int      last_apply_rc;
     char     last_msg[96];
     zvp_color_cal_platform_ops_t ops;
@@ -202,6 +246,16 @@ void     zvp_cal_build_payload(const zvp_cal_hw_payload_t *factory_base,
                                const zvp_cal_params_t *params,
                                zvp_cal_hw_payload_t *out_payload);
 
+/* 伪色模式：默认阈值 / 文本配置解析 / 仅监看面板 payload 构建 */
+void     zvp_cal_falsecolor_defaults(zvp_cal_falsecolor_cfg_t *out_cfg);
+int      zvp_cal_falsecolor_parse(const char *text, zvp_cal_falsecolor_cfg_t *inout_cfg);
+void     zvp_cal_build_payload_falsecolor(const zvp_cal_hw_payload_t *factory_base,
+                                          const zvp_cal_params_t *params,
+                                          bool apply_cal_params,
+                                          uint8_t monitor_lut,
+                                          const zvp_cal_falsecolor_cfg_t *fc,
+                                          zvp_cal_hw_payload_t *out_payload);
+
 /* 生命周期与真机交互控制接口 */
 void zvp_color_cal_init(zvp_color_cal_ctx_t *ctx, const zvp_color_cal_platform_ops_t *ops);
 int  zvp_color_cal_capture_factory(zvp_color_cal_ctx_t *ctx);
@@ -209,6 +263,8 @@ int  zvp_color_cal_boot_activate(zvp_color_cal_ctx_t *ctx);
 int  zvp_color_cal_apply(zvp_color_cal_ctx_t *ctx, bool persist_cfg, uint64_t now_ms);
 int  zvp_color_cal_set_enabled(zvp_color_cal_ctx_t *ctx, bool enable, bool persist_cfg, uint64_t now_ms);
 int  zvp_color_cal_set_monitor_lut(zvp_color_cal_ctx_t *ctx, uint8_t mode, bool persist_cfg, uint64_t now_ms);
+int  zvp_color_cal_set_false_color(zvp_color_cal_ctx_t *ctx, bool enable, bool persist_cfg, uint64_t now_ms);
+int  zvp_color_cal_reload_falsecolor(zvp_color_cal_ctx_t *ctx);
 int  zvp_color_cal_cycle_monitor_lut(zvp_color_cal_ctx_t *ctx, int step, bool persist_cfg, uint64_t now_ms);
 int  zvp_color_cal_toggle_compare(zvp_color_cal_ctx_t *ctx, uint64_t now_ms);
 int  zvp_color_cal_select_preset(zvp_color_cal_ctx_t *ctx, uint8_t preset_idx, bool persist_cfg, uint64_t now_ms);
@@ -216,6 +272,8 @@ int  zvp_color_cal_select_bright(zvp_color_cal_ctx_t *ctx, uint8_t level, bool s
 int  zvp_color_cal_step_bright(zvp_color_cal_ctx_t *ctx, int delta, bool persist_cfg, uint64_t now_ms);
 bool zvp_color_cal_sync_external_bright(zvp_color_cal_ctx_t *ctx, uint64_t now_ms);
 int  zvp_color_cal_step_param(zvp_color_cal_ctx_t *ctx, zvp_cal_param_t param, int delta, uint64_t now_ms);
+int  zvp_color_cal_step_param_ex(zvp_color_cal_ctx_t *ctx, zvp_cal_param_t param, int delta, bool sync_sources, uint64_t now_ms);
+void zvp_color_cal_flush_sources(zvp_color_cal_ctx_t *ctx);
 int  zvp_color_cal_reset_params(zvp_color_cal_ctx_t *ctx, bool persist_cfg, uint64_t now_ms);
 int  zvp_color_cal_verify_once(zvp_color_cal_ctx_t *ctx);
 bool zvp_color_cal_needs_fast_tick(const zvp_color_cal_ctx_t *ctx);

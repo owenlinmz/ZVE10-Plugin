@@ -16,22 +16,27 @@ extern "C" {
  * Sony ZV-E10 净室自主四通道色彩滤镜引擎 (LIRO Hook + Ping-Pong SHM + ZPLOOK01)
  * ========================================================================== */
 
-#define ZVP_LUT_MAX_DYN_LOOKS     64u
-#define ZVP_LUT_VISIBLE_LOOKS     64u
-#define ZVP_LUT_NUM_SLOTS         (ZVP_LUT_VISIBLE_LOOKS + 1u) /* 0=关闭, 1..64=自定义滤镜 */
+#define ZVP_LUT_MAX_DYN_LOOKS     72u
+#define ZVP_LUT_LEGACY_64_LOOKS   64u
+#define ZVP_LUT_VISIBLE_LOOKS     72u
+#define ZVP_LUT_NUM_SLOTS         (ZVP_LUT_VISIBLE_LOOKS + 1u) /* 0=关闭, 1..72=自定义滤镜 */
 #define ZVP_LUT_ID_BYTES          32u
 #define ZVP_LUT_NAME_BYTES        64u
 #define ZVP_LUT_SHORT_BYTES       8u
 
-#define ZVP_LUT_BUNDLE_MAGIC      "ZPLOOK01"
-#define ZVP_LUT_BUNDLE_HEADER     24u
-#define ZVP_LUT_BUNDLE_ENTRY      2604u
-#define ZVP_LUT_BUNDLE_MAX_BYTES  (ZVP_LUT_BUNDLE_HEADER + ZVP_LUT_VISIBLE_LOOKS * ZVP_LUT_BUNDLE_ENTRY + 4u)
+#define ZVP_LUT_BUNDLE_MAGIC           "ZPLOOK01"
+#define ZVP_LUT_BUNDLE_HEADER          24u
+#define ZVP_LUT_BUNDLE_ENTRY           2604u
+#define ZVP_LUT_BUNDLE_ENTRY_V2        2656u
+#define ZVP_LUT_ENTRY_EXT_DYN_CHROMA   (1u << 0)
+#define ZVP_LUT_BUNDLE_MAX_BYTES       (ZVP_LUT_BUNDLE_HEADER + ZVP_LUT_VISIBLE_LOOKS * ZVP_LUT_BUNDLE_ENTRY_V2 + 4u)
 
 #define ZVP_LUT_CFG_MAGIC         0x5A504346u /* "ZPCF" */
-#define ZVP_LUT_CFG_VERSION       5u
+#define ZVP_LUT_CFG_VERSION       6u
+#define ZVP_LUT_CFG_VERSION_V5    5u
 #define ZVP_LUT_CFG_VERSION_V4    4u
 #define ZVP_LUT_CFG_VERSION_V3    3u
+#define ZVP_LUT_CFG_FLAG_LEGACY_V1 0x01u
 #define ZVP_LUT_STRENGTH_MIN      1u          /* 10% */
 #define ZVP_LUT_STRENGTH_DEFAULT  10u         /* 100% */
 #define ZVP_LUT_STRENGTH_MAX      20u         /* 200% */
@@ -48,9 +53,10 @@ extern "C" {
 #define ZVP_LUT_DIR_PATH          "/setting/zvp"
 #define ZVP_LUT_BUNDLE_PATH       "/setting/zvp/zvp_looks.zplook"
 #define ZVP_LUT_CFG_PATH          "/setting/zvp/zvp_color.cfg"
-#define ZVP_LUT_EMBED_DEFAULT_PATH "__EMBEDDED__"
-#define ZVP_LUT_EMBED_FUJI12_PATH  "__EMBEDDED_FUJI12__"
-#define ZVP_LUT_EMBED_ARRI10_PATH  "__EMBEDDED_ARRI10__"
+#define ZVP_LUT_EMBED_DEFAULT_PATH   "__EMBEDDED__"
+#define ZVP_LUT_EMBED_LEGACY_V1_PATH "__EMBEDDED_LEGACY_V1__"
+#define ZVP_LUT_EMBED_FUJI12_PATH    "__EMBEDDED_FUJI12__"
+#define ZVP_LUT_EMBED_ARRI10_PATH    "__EMBEDDED_ARRI10__"
 
 #define ZVP_LUT_SD_MAX_ITEMS      16u
 #define ZVP_LUT_SD_NAME_LEN       64u
@@ -117,8 +123,8 @@ typedef struct zvp_lut_cfg_disk_v2 {
     uint32_t           magic;
     uint32_t           version;
     char               selected_id[ZVP_LUT_ID_BYTES];
-    zvp_lut_cfg_look_t looks[ZVP_LUT_VISIBLE_LOOKS];
-    int8_t             sharpness[ZVP_LUT_VISIBLE_LOOKS];
+    zvp_lut_cfg_look_t looks[ZVP_LUT_LEGACY_64_LOOKS];
+    int8_t             sharpness[ZVP_LUT_LEGACY_64_LOOKS];
     uint32_t           crc32;
 } zvp_lut_cfg_disk_v2_t;
 
@@ -126,10 +132,10 @@ typedef struct zvp_lut_cfg_disk_v3 {
     uint32_t           magic;
     uint32_t           version;
     char               selected_id[ZVP_LUT_ID_BYTES];
-    zvp_lut_cfg_look_t looks[ZVP_LUT_VISIBLE_LOOKS];
-    int8_t             sharpness[ZVP_LUT_VISIBLE_LOOKS];
-    uint8_t            grain[ZVP_LUT_VISIBLE_LOOKS];
-    uint8_t            soft[ZVP_LUT_VISIBLE_LOOKS];
+    zvp_lut_cfg_look_t looks[ZVP_LUT_LEGACY_64_LOOKS];
+    int8_t             sharpness[ZVP_LUT_LEGACY_64_LOOKS];
+    uint8_t            grain[ZVP_LUT_LEGACY_64_LOOKS];
+    uint8_t            soft[ZVP_LUT_LEGACY_64_LOOKS];
     uint32_t           crc32;
 } zvp_lut_cfg_disk_v3_t;
 
@@ -137,15 +143,30 @@ typedef struct zvp_lut_cfg_disk_v4 {
     uint32_t           magic;
     uint32_t           version;
     char               selected_id[ZVP_LUT_ID_BYTES];
-    zvp_lut_cfg_look_t looks[ZVP_LUT_VISIBLE_LOOKS];
-    int8_t             sharpness[ZVP_LUT_VISIBLE_LOOKS];
-    uint8_t            grain[ZVP_LUT_VISIBLE_LOOKS];
-    uint8_t            soft[ZVP_LUT_VISIBLE_LOOKS];
-    char               favorite_ids[ZVP_LUT_VISIBLE_LOOKS][ZVP_LUT_ID_BYTES];
+    zvp_lut_cfg_look_t looks[ZVP_LUT_LEGACY_64_LOOKS];
+    int8_t             sharpness[ZVP_LUT_LEGACY_64_LOOKS];
+    uint8_t            grain[ZVP_LUT_LEGACY_64_LOOKS];
+    uint8_t            soft[ZVP_LUT_LEGACY_64_LOOKS];
+    char               favorite_ids[ZVP_LUT_LEGACY_64_LOOKS][ZVP_LUT_ID_BYTES];
     uint8_t            favorite_count;
     uint8_t            fav_reserved[3];
     uint32_t           crc32;
 } zvp_lut_cfg_disk_v4_t;
+
+typedef struct zvp_lut_cfg_disk_v5 {
+    uint32_t               magic;
+    uint32_t               version;
+    char                   selected_id[ZVP_LUT_ID_BYTES];
+    zvp_lut_cfg_look_t     looks[ZVP_LUT_LEGACY_64_LOOKS];
+    int8_t                 sharpness[ZVP_LUT_LEGACY_64_LOOKS];
+    uint8_t                grain[ZVP_LUT_LEGACY_64_LOOKS];
+    uint8_t                soft[ZVP_LUT_LEGACY_64_LOOKS];
+    char                   favorite_ids[ZVP_LUT_LEGACY_64_LOOKS][ZVP_LUT_ID_BYTES];
+    uint8_t                favorite_count;
+    uint8_t                fav_reserved[3];
+    zvp_lut_ext_adjust_t   ext_looks[ZVP_LUT_LEGACY_64_LOOKS];
+    uint32_t               crc32;
+} zvp_lut_cfg_disk_v5_t;
 
 typedef struct zvp_lut_cfg_disk {
     uint32_t               magic;
@@ -201,6 +222,8 @@ typedef struct zvp_lut_platform_ops {
     size_t      hook_blob_len;
     const void *default_bundle_data;
     size_t      default_bundle_len;
+    const void *legacy_v1_bundle_data;
+    size_t      legacy_v1_bundle_len;
     const void *fuji12_bundle_data;
     size_t      fuji12_bundle_len;
     const void *arri10_bundle_data;
@@ -214,7 +237,7 @@ typedef struct zvp_lut_ctx {
     bool     initialized;
     bool     bundle_ready;
     bool     bundle_from_embedded;
-    uint8_t  active_embed_kind; /* 0=外置, 1=内置默认43, 2=内置富士12, 3=内置阿莱10 */
+    uint8_t  active_embed_kind; /* 0=外置, 1=内置V2默认, 2=内置富士12, 3=内置阿莱10, 4=内置V1经典 */
     bool     hook_installed;
     bool     cfg_dirty;
 
@@ -229,6 +252,8 @@ typedef struct zvp_lut_ctx {
 
     uint32_t bundle_digest;
     uint32_t bundle_size;
+    uint32_t bundle_version;
+    uint32_t bundle_entry_size;
     uint32_t num_slots; /* 1..65 (0=关闭 LUT, 1..count=自定义滤镜) */
     uint32_t active_sel;
     int8_t   native_sharpness;
@@ -274,6 +299,9 @@ uint32_t zvp_lut_pack_adjust(zvp_lut_adjust_t a);
 zvp_lut_adjust_t zvp_lut_unpack_adjust(uint32_t bits);
 const char *zvp_lut_short_display_name(const char *look_id, const char *raw_name);
 void     zvp_lut_fill_stock_packet(zvp_lut_slot_packet_t *out_pkt);
+void     zvp_lut_srgb_to_hw_matrix3x3(const double srgb_m[3][3], double out_hw_m[3][3]);
+void     zvp_lut_hw_to_srgb_matrix3x3(const double hw_m[3][3], double out_srgb_m[3][3]);
+void     zvp_lut_conjugate_srgb_left_mul_q10(const double srgb_m[3][3], int16_t io_mat[9]);
 void     zvp_lut_apply_adjust_ext_to_packet(const zvp_lut_slot_packet_t *src_pkt,
                                             zvp_lut_adjust_t adj,
                                             const zvp_lut_ext_adjust_t *ext,
@@ -345,6 +373,17 @@ bool zvp_lut_get_base_slot_packet(const zvp_lut_ctx_t *ctx,
 int  zvp_lut_apply_palette_override(zvp_lut_ctx_t *ctx,
                                     const zvp_lut_slot_packet_t *override_pkt,
                                     bool refresh_ui_preview);
+
+/* 纯内存临时切槽（胶片包围等连拍场景专用）：
+ *   - 仅按目标槽位（含其已保存的 9 轴微调 / YAP 颗粒 / DCV 黑柔 / 锐度）更新内存侧
+ *     硬件参数与 Ping-Pong banks[] / active_bank；
+ *   - 严禁修改 ctx->active_sel，严禁置位 cfg_dirty 或写 /setting/zvp/zvp_color.cfg；
+ *   - zvp_lut_restore_active_slot() 直接按 ctx->active_sel 刷回原状态。 */
+int  zvp_lut_apply_temp_slot(zvp_lut_ctx_t *ctx, int sel);
+int  zvp_lut_restore_active_slot(zvp_lut_ctx_t *ctx);
+
+/* 只读获取 LIRO 内核 SHM 的 live_hits 帧计数（供临时切槽后等待滤镜生效） */
+uint32_t zvp_lut_get_live_hits(const zvp_lut_ctx_t *ctx);
 
 #ifdef __cplusplus
 }

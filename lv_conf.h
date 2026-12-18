@@ -23,8 +23,8 @@
 #define LV_STDARG_INCLUDE       <stdarg.h>
 
 #if LV_USE_STDLIB_MALLOC == LV_STDLIB_BUILTIN
-    /* 控制在 256 KB 以内，兼顾 640x480 叠加层流畅渲染与 128 MB 系统内存余量 */
-    #define LV_MEM_SIZE (256 * 1024U)
+    /* 768 KB 内置 LVGL 堆：为全部 11 页、弹窗与实时渲染保留充足余量，避免任何页面构建 OOM */
+    #define LV_MEM_SIZE (768 * 1024U)
     #define LV_MEM_POOL_EXPAND_SIZE 0
     #define LV_MEM_ADR 0
 #endif
@@ -81,6 +81,7 @@
 #define LV_USE_BUTTONMATRIX 1
 #define LV_USE_CALENDAR   0
 #define LV_USE_CANVAS     0
+#define LV_USE_SNAPSHOT   1
 #define LV_USE_CHART      0
 #define LV_USE_CHECKBOX   0
 #define LV_USE_DROPDOWN   0
@@ -112,6 +113,12 @@
 #define LV_USE_THEME_MONO    0
 #define LV_USE_FLEX          1
 #define LV_USE_GRID          0
+
+/* 模式拨盘 PP 横条：运行时从机身 /usr/share/app/Sony_DI_Icons.ttf 读取原厂 PP 标签字形，
+ * 字体文件不随插件分发。由插件读入内存后交给 tiny_ttf，不需要文件系统驱动。 */
+#define LV_USE_TINY_TTF 1
+#define LV_TINY_TTF_FILE_SUPPORT 0
+#define LV_TINY_TTF_CACHE_GLYPH_CNT 16
 
 /* 禁用第三方矢量/文件解码库，最小化依赖与内存占用 */
 #define LV_USE_THORVG_INTERNAL 0
