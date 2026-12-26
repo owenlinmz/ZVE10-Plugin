@@ -946,6 +946,10 @@ void zvp_pbf_queue_note_open(zvp_pbf_queue_t *q, const char *path, int mode)
         return;
     }
     if (kind == ZVP_PBF_MEDIA_PHOTO_JPEG) {
+        /* Fsys_Open mode bit1 (0x02) 表示写模式；写盘/改写 JPEG 绝不入队触发读卡 (#154) */
+        if (mode >= 0 && (mode & 2) != 0) {
+            return;
+        }
         snprintf(q->pending_path, sizeof(q->pending_path), "%s", path);
         q->pending_mode = mode;
         q->pending_clear = false;
@@ -981,7 +985,8 @@ bool zvp_pbf_queue_note_remove(zvp_pbf_queue_t *q,
         q->remove_quiet_until_ms = until;
     }
     if (path && path[0] != '\0') {
-        if (q->pending_path[0] != '\0' && pbf_same_path(path, q->pending_path)) {
+        if (q->pending_path[0] != '\0') {
+            /* 删图期间无条件取消任何待读 JPEG 请求，防止邻图预读抢占 I/O (#154) */
             q->pending_path[0] = '\0';
             q->pending_mode = -1;
             if (!q->pending_clear) {
@@ -1242,11 +1247,7 @@ void zvp_pb_focus_note_remove(const char *path)
     zvp_pbf_queue_note_remove(&s_queue, path, now_ms, &canceled, &cleared);
     __sync_synchronize();
     __sync_lock_release(&s_pending_lock);
-    if (canceled || cleared) {
-        zvp_logf("[pbf] remove note: %s (canceled=%d cleared=%d quiet=%ums)",
-                 path ? path : "-", canceled ? 1 : 0, cleared ? 1 : 0,
-                 (unsigned)ZVP_PB_FOCUS_REMOVE_QUIET_MS);
-    }
+    /* 不在索尼 Fsys_Remove 删除线程内调用 zvp_logf() 写盘，清框由 UI 线程 tick 统一记录 (#154) */
 }
 
 static bool pbf_take_pending(uint64_t now_ms,

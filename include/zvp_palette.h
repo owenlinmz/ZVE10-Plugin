@@ -56,6 +56,12 @@ bool zvp_palette_is_neutral(const zvp_palette_ctx_t *ctx);
 bool zvp_palette_active_is_neutral(const zvp_palette_ctx_t *ctx);
 
 void zvp_palette_mark_dirty(zvp_palette_ctx_t *ctx);
+bool zvp_palette_needs_resync(const zvp_palette_ctx_t *ctx,
+                              uint32_t active_sel,
+                              uint32_t last_base_sel,
+                              bool hook_installed,
+                              bool pal_override_active,
+                              bool force);
 bool zvp_palette_should_apply_now(const zvp_palette_ctx_t *ctx,
                                   uint64_t now_ms,
                                   bool force);

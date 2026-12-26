@@ -1,4 +1,5 @@
 #include "zvp_double_exp.h"
+#include "zvp_core.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -425,6 +426,74 @@ int zvp_dexp_build_ghost_argb(const uint8_t *rgb, int w, int h,
                               (uint32_t)p[2];
         }
     }
+    return 0;
+}
+
+static inline uint16_t pack_rgb565(uint8_t r, uint8_t g, uint8_t b)
+{
+    return (uint16_t)((((uint16_t)r & 0xF8u) << 8) |
+                      (((uint16_t)g & 0xFCu) << 3) |
+                      ((uint16_t)b >> 3));
+}
+
+static void calc_fit_rect(int ow, int oh, int max_w, int max_h,
+                          int *out_dw, int *out_dh, int *out_ox, int *out_oy)
+{
+    int dw, dh;
+    if ((int64_t)ow * max_h > (int64_t)oh * max_w) {
+        dw = max_w;
+        dh = (int)(((int64_t)oh * max_w) / ow);
+    } else {
+        dh = max_h;
+        dw = (int)(((int64_t)ow * max_h) / oh);
+    }
+    if (dw < 1) dw = 1;
+    if (dh < 1) dh = 1;
+    if (dw > max_w) dw = max_w;
+    if (dh > max_h) dh = max_h;
+    *out_dw = dw;
+    *out_dh = dh;
+    *out_ox = (max_w - dw) / 2;
+    *out_oy = (max_h - dh) / 2;
+}
+
+int zvp_dexp_build_ghost_rgb565(const uint8_t *rgb, int w, int h,
+                                int orientation, int max_w, int max_h,
+                                uint16_t *out_rgb565,
+                                int *out_dw, int *out_dh,
+                                int *out_ox, int *out_oy)
+{
+    if (!rgb || !out_rgb565 || w <= 0 || h <= 0 || max_w <= 0 || max_h <= 0) return -EINVAL;
+    if (orientation < 1 || orientation > 8) orientation = 1;
+
+    int ow = exif_orient_swaps(orientation) ? h : w;
+    int oh = exif_orient_swaps(orientation) ? w : h;
+    if (ow <= 0 || oh <= 0) return -EINVAL;
+
+    int dw = 0, dh = 0, off_x = 0, off_y = 0;
+    calc_fit_rect(ow, oh, max_w, max_h, &dw, &dh, &off_x, &off_y);
+
+    for (int dy = 0; dy < dh; ++dy) {
+        int oy = (int)(((int64_t)dy * oh) / dh);
+        if (oy >= oh) oy = oh - 1;
+        uint16_t *row = out_rgb565 + (size_t)dy * (size_t)dw;
+        for (int dx = 0; dx < dw; ++dx) {
+            int ox = (int)(((int64_t)dx * ow) / dw);
+            if (ox >= ow) ox = ow - 1;
+            int sx, sy;
+            orient_inverse(orientation, w, h, ox, oy, &sx, &sy);
+            if (sx < 0) sx = 0;
+            if (sx >= w) sx = w - 1;
+            if (sy < 0) sy = 0;
+            if (sy >= h) sy = h - 1;
+            const uint8_t *p = rgb + ((size_t)sy * (size_t)w + (size_t)sx) * 3u;
+            row[dx] = pack_rgb565(p[0], p[1], p[2]);
+        }
+    }
+    if (out_dw) *out_dw = dw;
+    if (out_dh) *out_dh = dh;
+    if (out_ox) *out_ox = off_x;
+    if (out_oy) *out_oy = off_y;
     return 0;
 }
 
@@ -1488,6 +1557,16 @@ int zvp_dexp_encode_jpeg(const uint8_t *rgb, int w, int h, int quality, int subs
 
     enc_out_t o;
     memset(&o, 0, sizeof(o));
+    {
+        size_t est = ((size_t)w * (size_t)h) / 2u;
+        if (est < 65536u) est = 65536u;
+        if (est > 2u * 1024u * 1024u) est = 2u * 1024u * 1024u;
+        uint8_t *init_buf = (uint8_t *)malloc(est);
+        if (init_buf) {
+            o.buf = init_buf;
+            o.cap = est;
+        }
+    }
 
     enc_put_byte(&o, 0xFFu); enc_put_byte(&o, 0xD8u); /* SOI */
     if (exif_app1 && exif_len > 0u) {
@@ -1598,6 +1677,8 @@ typedef struct jd_dec_ctx {
     uint8_t *rgb;
     int w;
     int h;
+    bool blend_inplace;
+    zvp_dexp_blend_t blend_mode;
     int err;
     volatile int *cancel;
 } jd_dec_ctx_t;
@@ -1627,6 +1708,23 @@ static int jd_out_rgb(JDEC *jd, void *bitmap, JRECT *rect)
     const uint8_t *src = (const uint8_t *)bitmap;
     int rw = (int)rect->right - (int)rect->left + 1;
     int rh = (int)rect->bottom - (int)rect->top + 1;
+    if (c->blend_inplace) {
+        zvp_dexp_blend_t mode = c->blend_mode;
+        for (int y = 0; y < rh; ++y) {
+            int dy = (int)rect->top + y;
+            if (dy < 0 || dy >= c->h) continue;
+            for (int x = 0; x < rw; ++x) {
+                int dx = (int)rect->left + x;
+                if (dx < 0 || dx >= c->w) continue;
+                const uint8_t *sp = src + ((size_t)y * (size_t)rw + (size_t)x) * 3u;
+                uint8_t *dp = c->rgb + ((size_t)dy * (size_t)c->w + (size_t)dx) * 3u;
+                dp[0] = zvp_dexp_blend_channel(dp[0], sp[2], mode);
+                dp[1] = zvp_dexp_blend_channel(dp[1], sp[1], mode);
+                dp[2] = zvp_dexp_blend_channel(dp[2], sp[0], mode);
+            }
+        }
+        return 1;
+    }
     for (int y = 0; y < rh; ++y) {
         int dy = (int)rect->top + y;
         if (dy < 0 || dy >= c->h) continue;
@@ -1896,31 +1994,16 @@ static int dexp_read_file_meta(zvp_dexp_ctx_t *ctx, const char *path,
     }
 
     /* 2) 流式扫描内嵌 SOI/EOI，选最大有效内嵌 JPEG（排除 EXIF 缩略图） */
-    uint8_t *chunk = (uint8_t *)dexp_alloc(ctx, 65536u);
-    if (!chunk) return 0; /* 预览缺失时回退主图，不视为致命错误 */
-    size_t pos = 0u;
-    uint8_t tail[2] = { 0u, 0u };
-    size_t tail_len = 0u;
     size_t best_off = 0u;
     uint32_t best_area = 0u;
     uint16_t best_w = 0u, best_h = 0u;
-    while (1) {
-        if (__atomic_load_n(&ctx->job_cancel, __ATOMIC_ACQUIRE)) break;
-        size_t cg = 0u;
-        int rrc = ctx->ops.read_sd_range(path, pos, chunk, 65536u, &cg);
-        if (rrc != 0 || cg == 0u) break;
-        /* 跨块边界检测 FFD8FF：把上一块末尾 2 字节拼到本块逻辑前 */
-        uint8_t window[65536u + 2u];
-        size_t wlen = 0u;
-        if (tail_len) memcpy(window, tail, tail_len);
-        wlen = tail_len;
-        memcpy(window + wlen, chunk, cg);
-        wlen += cg;
-        size_t base = pos - tail_len;
-        for (size_t i = 0u; i + 2u < wlen; ++i) {
-            if (window[i] == 0xFFu && window[i + 1u] == 0xD8u && window[i + 2u] == 0xFFu) {
-                size_t abs = base + i;
-                if (abs == 0u) continue;
+    if (ctx->ops.scan_jpeg_offsets) {
+        uint64_t cands[32];
+        int ncands = 0;
+        if (ctx->ops.scan_jpeg_offsets(path, 2u, cands, 32, &ncands) == 0 && ncands > 0) {
+            for (int i = 0; i < ncands; ++i) {
+                if (__atomic_load_n(&ctx->job_cancel, __ATOMIC_ACQUIRE)) break;
+                size_t abs = (size_t)cands[i];
                 uint16_t pw = 0u, ph = 0u;
                 if (dexp_probe_file_jpeg(ctx, path, abs, &pw, &ph) != 0) continue;
                 uint32_t area = (uint32_t)pw * (uint32_t)ph;
@@ -1933,12 +2016,42 @@ static int dexp_read_file_meta(zvp_dexp_ctx_t *ctx, const char *path,
                 }
             }
         }
-        tail_len = wlen >= 2u ? 2u : wlen;
-        memcpy(tail, window + wlen - tail_len, tail_len);
-        pos += cg;
-        if (cg < 65536u) break;
+    } else {
+        /* 兜底路径（无单句柄扫描回调时）：窗口缓冲放在堆上，避免占用 64KB 线程栈 */
+        uint8_t *window = (uint8_t *)dexp_alloc(ctx, 65536u + 2u);
+        if (!window) return 0; /* 预览缺失时回退主图，不视为致命错误 */
+        size_t pos = 0u;
+        size_t tail_len = 0u;
+        while (1) {
+            if (__atomic_load_n(&ctx->job_cancel, __ATOMIC_ACQUIRE)) break;
+            size_t cg = 0u;
+            int rrc = ctx->ops.read_sd_range(path, pos, window + tail_len, 65536u, &cg);
+            if (rrc != 0 || cg == 0u) break;
+            size_t wlen = tail_len + cg;
+            size_t base = pos - tail_len;
+            for (size_t i = 0u; i + 2u < wlen; ++i) {
+                if (window[i] == 0xFFu && window[i + 1u] == 0xD8u && window[i + 2u] == 0xFFu) {
+                    size_t abs = base + i;
+                    if (abs == 0u) continue;
+                    uint16_t pw = 0u, ph = 0u;
+                    if (dexp_probe_file_jpeg(ctx, path, abs, &pw, &ph) != 0) continue;
+                    uint32_t area = (uint32_t)pw * (uint32_t)ph;
+                    if (area < 320u * 240u) continue;
+                    if (area > best_area) {
+                        best_area = area;
+                        best_off = abs;
+                        best_w = pw;
+                        best_h = ph;
+                    }
+                }
+            }
+            tail_len = wlen >= 2u ? 2u : wlen;
+            if (tail_len > 0u) memmove(window, window + wlen - tail_len, tail_len);
+            pos += cg;
+            if (cg < 65536u) break;
+        }
+        dexp_free(ctx, window);
     }
-    dexp_free(ctx, chunk);
     if (best_area > 0u) {
         out->has_preview = true;
         out->preview_offset = best_off;
@@ -2049,6 +2162,29 @@ static void dexp_make_output_name(const char *p1, const char *p2, char *out, siz
     snprintf(out, cap, "DE_%04d_%04d.JPG", n1, n2);
 }
 
+/* 严格 DOS 8.3 文件名（供 FAT32 盘符回退，满足 Sony libInfraFsys 8.3 路径校验） */
+static void dexp_make_output_name_83(const char *p1, const char *p2, int suffix,
+                                     char *out, size_t cap)
+{
+    int n1 = dexp_extract_dsc_number(p1);
+    int n2 = dexp_extract_dsc_number(p2);
+    if (n1 < 0) n1 = 0;
+    if (n2 < 0) n2 = 0;
+    if (suffix <= 0) {
+        snprintf(out, cap, "DE%04d%02d.JPG", n1 % 10000, n2 % 100);
+    } else {
+        snprintf(out, cap, "D%04d_%02d.JPG", n1 % 10000, suffix % 100);
+    }
+}
+
+static char dexp_extract_drive_letter(const char *path)
+{
+    if (!path || !path[0] || path[1] != ':') return '\0';
+    char c = path[0];
+    if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
+    return (c >= 'A' && c <= 'Z') ? c : '\0';
+}
+
 static void dexp_append_suffix_name(char *name, size_t cap,
                                     const char *base_name, int suffix)
 {
@@ -2071,42 +2207,156 @@ static int dexp_write_output(zvp_dexp_ctx_t *ctx, const char *p1, const char *p2
 {
     char base_name[ZVP_DEXP_NAME_MAX];
     dexp_make_output_name(p1, p2, base_name, sizeof(base_name));
-    static const char *const k_dirs[2] = { ZVP_DEXP_DIR_A, ZVP_DEXP_DIR_B };
-    static const char *const k_roots[2] = { ZVP_DEXP_DIR_ROOT_A, ZVP_DEXP_DIR_ROOT_B };
+
+    /* 优先写入原片所在盘符（例如 SD 卡在 B: 时避免先盲写 A: 虚拟盘） */
+    char src_drv = dexp_extract_drive_letter(p1);
+    if (src_drv == '\0') src_drv = dexp_extract_drive_letter(p2);
+    const char *dirs[2];
+    const char *roots[2];
+    if (src_drv == 'B') {
+        dirs[0] = ZVP_DEXP_DIR_B;       dirs[1] = ZVP_DEXP_DIR_A;
+        roots[0] = ZVP_DEXP_DIR_ROOT_B; roots[1] = ZVP_DEXP_DIR_ROOT_A;
+    } else {
+        dirs[0] = ZVP_DEXP_DIR_A;       dirs[1] = ZVP_DEXP_DIR_B;
+        roots[0] = ZVP_DEXP_DIR_ROOT_A; roots[1] = ZVP_DEXP_DIR_ROOT_B;
+    }
 
     for (int d = 0; d < 2; ++d) {
         if (ctx->ops.mkdir) {
-            (void)ctx->ops.mkdir(k_roots[d]);
-            (void)ctx->ops.mkdir(k_dirs[d]);
+            (void)ctx->ops.mkdir(roots[d]);
+            (void)ctx->ops.mkdir(dirs[d]);
         }
-        for (int suffix = 0; suffix < 100; ++suffix) {
-            char name[ZVP_DEXP_NAME_MAX];
-            if (suffix == 0) {
-                snprintf(name, sizeof(name), "%s", base_name);
-            } else {
-                dexp_append_suffix_name(name, sizeof(name), base_name, suffix);
+        bool use_83 = false;
+        for (int pass = 0; pass < 2; ++pass) {
+            bool retry_83 = false;
+            for (int suffix = 0; suffix < 100; ++suffix) {
+                char name[ZVP_DEXP_NAME_MAX];
+                if (use_83) {
+                    dexp_make_output_name_83(p1, p2, suffix, name, sizeof(name));
+                } else if (suffix == 0) {
+                    snprintf(name, sizeof(name), "%s", base_name);
+                } else {
+                    dexp_append_suffix_name(name, sizeof(name), base_name, suffix);
+                }
+                char full[ZVP_DEXP_PATH_MAX];
+                snprintf(full, sizeof(full), "%s/%s", dirs[d], name);
+                if (ctx->ops.file_exists && ctx->ops.file_exists(full)) continue;
+                int rc = ctx->ops.write_sd_file ? ctx->ops.write_sd_file(dirs[d], full, jpg, jpg_len)
+                                                : -ENOSYS;
+                if (rc == 0) {
+                    snprintf(out_name, name_cap, "%s", name);
+                    snprintf(out_path, path_cap, "%s", full);
+                    return 0;
+                }
+                if (ctx->ops.log_msg) {
+                    char logb[ZVP_DEXP_PATH_MAX + 96u];
+                    snprintf(logb, sizeof(logb),
+                             "[dexp] write failed dir=%s path=%s rc=%d len=%zu",
+                             dirs[d], full, rc, jpg_len);
+                    ctx->ops.log_msg(logb);
+                }
+                if (!use_83 && rc == ZVP_FSYS_ERR_INVALID_PATH) {
+                    /* FAT32 盘符拒绝长名 DE_0468_0469.JPG (0x80000041)：在同目录切 8.3 短名重试 */
+                    use_83 = true;
+                    retry_83 = true;
+                }
+                break;
             }
-            char full[ZVP_DEXP_PATH_MAX];
-            snprintf(full, sizeof(full), "%s/%s", k_dirs[d], name);
-            if (ctx->ops.file_exists && ctx->ops.file_exists(full)) continue;
-            int rc = ctx->ops.write_sd_file ? ctx->ops.write_sd_file(k_dirs[d], full, jpg, jpg_len)
-                                            : -ENOSYS;
-            if (rc == 0) {
-                snprintf(out_name, name_cap, "%s", name);
-                snprintf(out_path, path_cap, "%s", full);
-                return 0;
-            }
-            if (ctx->ops.log_msg) {
-                char logb[ZVP_DEXP_PATH_MAX + 96u];
-                snprintf(logb, sizeof(logb),
-                         "[dexp] write failed dir=%s path=%s rc=%d len=%zu",
-                         k_dirs[d], full, rc, jpg_len);
-                ctx->ops.log_msg(logb);
-            }
-            break; /* 目录写失败则尝试下一个盘符 */
+            if (!retry_83) break;
         }
     }
     return -EIO;
+}
+
+/* 仅用于双曝合成的流式原地混合：同尺寸直接把第 2 张 MCU 块混进 a，峰值内存砍半（36MB -> 18MB）。
+ * 若尺寸不同返回 -EXDEV，由上层回退常规双缓冲双线性重采样混合。 */
+static int dexp_stream_decode_and_blend_inplace(zvp_dexp_ctx_t *ctx,
+                                                const char *path, size_t base_offset, size_t limit,
+                                                int scale, uint8_t *a, int aw, int ah,
+                                                zvp_dexp_blend_t mode)
+{
+    dexp_stream_t *st = (dexp_stream_t *)dexp_alloc(ctx, sizeof(*st));
+    if (!st) return -ENOMEM;
+    memset(st, 0, sizeof(*st));
+    st->ctx = ctx;
+    snprintf(st->path, sizeof(st->path), "%s", path);
+    st->base_offset = base_offset;
+    st->total_limit = limit;
+    uint8_t *pool = (uint8_t *)dexp_alloc(ctx, 16384u);
+    if (!pool) {
+        dexp_free(ctx, st);
+        return -ENOMEM;
+    }
+    JDEC jd;
+    jd_dec_ctx_t c;
+    memset(&c, 0, sizeof(c));
+    c.stream = st;
+    c.cancel = &ctx->job_cancel;
+    JRESULT jr = jd_prepare(&jd, jd_mem_in, pool, 16384u, &c);
+    if (jr != JDR_OK) {
+        dexp_free(ctx, pool);
+        dexp_free(ctx, st);
+        return -EINVAL;
+    }
+    int ow = (int)jd.width >> scale;
+    int oh = (int)jd.height >> scale;
+    if (ow != aw || oh != ah) {
+        dexp_free(ctx, pool);
+        dexp_free(ctx, st);
+        return -EXDEV;
+    }
+    c.rgb = a;
+    c.w = aw;
+    c.h = ah;
+    c.blend_inplace = true;
+    c.blend_mode = mode;
+    JRESULT dr = jd_decomp(&jd, jd_out_rgb, (uint8_t)scale);
+    dexp_free(ctx, pool);
+    dexp_free(ctx, st);
+    if (dr != JDR_OK) {
+        return (dr == JDR_INTR) ? -ECANCELED : -EINVAL;
+    }
+    return 0;
+}
+
+static int dexp_blend_second_photo(zvp_dexp_ctx_t *ctx, const char *path2,
+                                   const zvp_dexp_jpeg_meta_t *m2,
+                                   zvp_dexp_quality_t quality,
+                                   uint8_t *a, int aw, int ah,
+                                   zvp_dexp_blend_t mode)
+{
+    int scale = 0;
+    size_t base_off = 0u, limit = 0u;
+    if (quality == ZVP_DEXP_QUALITY_HD) {
+        scale = 1;
+    } else if (m2->has_preview) {
+        base_off = m2->preview_offset;
+        limit = m2->preview_len;
+        scale = 0;
+    } else {
+        scale = 3;
+        for (int s = 0; s <= 3; ++s) {
+            int64_t w = (int64_t)m2->width >> s;
+            int64_t h = (int64_t)m2->height >> s;
+            if (w > 0 && h > 0 && w * h <= 1800000LL) {
+                scale = s;
+                break;
+            }
+        }
+    }
+    /* 先尝试流式原地混合（同尺寸零额外内存）；若尺寸不同再回退双缓冲重采样。
+     * 注意：因流式原地混合会就地修改 a，故尺寸不匹配时 jd_out_rgb 尚未被调用，a 完好无损。 */
+    int rc = dexp_stream_decode_and_blend_inplace(ctx, path2, base_off, limit, scale, a, aw, ah, mode);
+    if (rc == 0 || rc == -ECANCELED) return rc;
+    if (rc != -EXDEV) return rc;
+
+    uint8_t *b = NULL;
+    int bw = 0, bh = 0;
+    rc = dexp_decode_photo(ctx, path2, m2, quality, &b, &bw, &bh);
+    if (rc != 0) return rc;
+    zvp_dexp_blend_inplace(a, aw, ah, b, bw, bh, mode);
+    dexp_free(ctx, b);
+    return 0;
 }
 
 static int dexp_job_decode_ghost(zvp_dexp_ctx_t *ctx)
@@ -2123,42 +2373,69 @@ static int dexp_job_decode_ghost(zvp_dexp_ctx_t *ctx)
     if (rc != 0) return rc;
     if (__atomic_load_n(&ctx->job_cancel, __ATOMIC_ACQUIRE)) return -ECANCELED;
 
-    size_t base_off = 0u, limit = 0u;
-    int scale = 0;
-    if (meta.has_preview) {
-        base_off = meta.preview_offset;
-        limit = meta.preview_len;
-        scale = 0;
-    } else {
-        scale = 0;
-        while (scale < 3 && (((int)meta.width >> scale) > 2000 ||
-                             ((int)meta.height >> scale) > 2000)) {
-            scale++;
-        }
-    }
     uint8_t *rgb = NULL;
     int dw = 0, dh = 0;
-    rc = dexp_stream_decode_rgb(ctx, ctx->job_path1, base_off, limit, scale, &rgb, &dw, &dh);
-    if (rc != 0) return rc;
+    if (meta.has_preview && meta.preview_len > 0u &&
+        meta.preview_len <= 2u * 1024u * 1024u) {
+        /* 整块一次读内嵌预览，减少 Fsys_Open/Seek/Close 次数 */
+        uint8_t *preview = (uint8_t *)dexp_alloc(ctx, meta.preview_len);
+        if (!preview) return -ENOMEM;
+        size_t got = 0u;
+        rc = ctx->ops.read_sd_range(ctx->job_path1, meta.preview_offset,
+                                    preview, meta.preview_len, &got);
+        if (rc == 0 && got == meta.preview_len &&
+            __atomic_load_n(&ctx->job_cancel, __ATOMIC_ACQUIRE) == 0) {
+            rc = zvp_dexp_decode_jpeg_rgb(preview, got, 0, &rgb, &dw, &dh);
+        } else if (rc == 0) {
+            rc = -EIO;
+        }
+        dexp_free(ctx, preview);
+        if (rc == -ENOMEM || rc == -ECANCELED) return rc;
+    } else {
+        rc = -ENOENT;
+    }
+    if (rc != 0) {
+        size_t base_off = 0u, limit = 0u;
+        int scale = 0;
+        if (meta.has_preview) {
+            base_off = meta.preview_offset;
+            limit = meta.preview_len;
+            scale = 0;
+        } else {
+            scale = 0;
+            while (scale < 3 && (((int)meta.width >> scale) > 1600 ||
+                                 ((int)meta.height >> scale) > 1600)) {
+                scale++;
+            }
+        }
+        rc = dexp_stream_decode_rgb(ctx, ctx->job_path1, base_off, limit, scale, &rgb, &dw, &dh);
+        if (rc != 0) return rc;
+    }
     if (__atomic_load_n(&ctx->job_cancel, __ATOMIC_ACQUIRE)) {
         dexp_free(ctx, rgb);
         return -ECANCELED;
     }
     if (!ctx->ghost_buf) {
-        ctx->ghost_buf = (uint32_t *)dexp_alloc(ctx, ZVP_DEXP_GHOST_BYTES);
+        ctx->ghost_buf = (uint16_t *)dexp_alloc(ctx, ZVP_DEXP_GHOST_RGB565_BYTES);
         if (!ctx->ghost_buf) {
             dexp_free(ctx, rgb);
             return -ENOMEM;
         }
     }
-    int brc = zvp_dexp_build_ghost_argb(rgb, dw, dh, meta.orientation, alpha,
-                                        ctx->ghost_buf, (int)ZVP_DEXP_GHOST_W, (int)ZVP_DEXP_GHOST_H);
+    int gw = 0, gh = 0, gox = 0, goy = 0;
+    int brc = zvp_dexp_build_ghost_rgb565(rgb, dw, dh, meta.orientation,
+                                          (int)ZVP_DEXP_GHOST_W, (int)ZVP_DEXP_GHOST_H,
+                                          ctx->ghost_buf, &gw, &gh, &gox, &goy);
     dexp_free(ctx, rgb);
     if (brc != 0) return brc;
     ctx->ghost_alpha_byte = alpha;
     ctx->ghost_orientation = meta.orientation;
     ctx->ghost_src_w = (uint16_t)(dw > 65535 ? 65535 : dw);
     ctx->ghost_src_h = (uint16_t)(dh > 65535 ? 65535 : dh);
+    ctx->ghost_w = (uint16_t)gw;
+    ctx->ghost_h = (uint16_t)gh;
+    ctx->ghost_x = (int16_t)gox;
+    ctx->ghost_y = (int16_t)goy;
     ctx->ghost_ready = true;
     ctx->ghost_generation++;
     return 0;
@@ -2178,8 +2455,9 @@ static int dexp_job_blend(zvp_dexp_ctx_t *ctx)
     (void)dexp_read_exif_payload(ctx, ctx->job_path1, &m1, &exif_src, &exif_src_len);
 
     zvp_dexp_quality_t q = (zvp_dexp_quality_t)ctx->job_cfg.quality;
-    uint8_t *a = NULL, *b = NULL;
-    int aw = 0, ah = 0, bw = 0, bh = 0;
+    zvp_dexp_blend_t mode = (zvp_dexp_blend_t)ctx->job_cfg.blend_mode;
+    uint8_t *a = NULL;
+    int aw = 0, ah = 0;
     bool used_fallback = false;
     if (q == ZVP_DEXP_QUALITY_HD) {
         int r1 = dexp_decode_photo(ctx, ctx->job_path1, &m1, ZVP_DEXP_QUALITY_HD, &a, &aw, &ah);
@@ -2187,41 +2465,31 @@ static int dexp_job_blend(zvp_dexp_ctx_t *ctx)
             if (exif_src) dexp_free(ctx, exif_src);
             return r1;
         }
-        int r2 = (r1 == 0) ? dexp_decode_photo(ctx, ctx->job_path2, &m2, ZVP_DEXP_QUALITY_HD,
-                                               &b, &bw, &bh) : r1;
-        if (r1 != 0 || r2 != 0) {
-            if (a) { dexp_free(ctx, a); a = NULL; }
-            if (b) { dexp_free(ctx, b); b = NULL; }
-            if (r1 == -ECANCELED || r2 == -ECANCELED) {
-                if (exif_src) dexp_free(ctx, exif_src);
-                return -ECANCELED;
+        if (r1 == 0) {
+            int r2 = dexp_blend_second_photo(ctx, ctx->job_path2, &m2, ZVP_DEXP_QUALITY_HD,
+                                             a, aw, ah, mode);
+            if (r2 != 0) {
+                dexp_free(ctx, a);
+                a = NULL;
+                if (r2 == -ECANCELED) {
+                    if (exif_src) dexp_free(ctx, exif_src);
+                    return -ECANCELED;
+                }
+                used_fallback = true;
+                q = ZVP_DEXP_QUALITY_STANDARD;
             }
+        } else {
             used_fallback = true;
             q = ZVP_DEXP_QUALITY_STANDARD;
         }
     }
-    if (!used_fallback) {
-        /* 标准档或高清成功：若高清成功则不再解码 */
-        if (!a) {
-            rc = dexp_decode_photo(ctx, ctx->job_path1, &m1, q, &a, &aw, &ah);
-            if (rc != 0) {
-                if (exif_src) dexp_free(ctx, exif_src);
-                return rc;
-            }
-            rc = dexp_decode_photo(ctx, ctx->job_path2, &m2, q, &b, &bw, &bh);
-            if (rc != 0) {
-                dexp_free(ctx, a);
-                if (exif_src) dexp_free(ctx, exif_src);
-                return rc;
-            }
-        }
-    } else {
-        rc = dexp_decode_photo(ctx, ctx->job_path1, &m1, ZVP_DEXP_QUALITY_STANDARD, &a, &aw, &ah);
+    if (!a) {
+        rc = dexp_decode_photo(ctx, ctx->job_path1, &m1, q, &a, &aw, &ah);
         if (rc != 0) {
             if (exif_src) dexp_free(ctx, exif_src);
             return rc;
         }
-        rc = dexp_decode_photo(ctx, ctx->job_path2, &m2, ZVP_DEXP_QUALITY_STANDARD, &b, &bw, &bh);
+        rc = dexp_blend_second_photo(ctx, ctx->job_path2, &m2, q, a, aw, ah, mode);
         if (rc != 0) {
             dexp_free(ctx, a);
             if (exif_src) dexp_free(ctx, exif_src);
@@ -2229,14 +2497,10 @@ static int dexp_job_blend(zvp_dexp_ctx_t *ctx)
         }
     }
     if (__atomic_load_n(&ctx->job_cancel, __ATOMIC_ACQUIRE)) {
-        dexp_free(ctx, a); dexp_free(ctx, b);
+        dexp_free(ctx, a);
         if (exif_src) dexp_free(ctx, exif_src);
         return -ECANCELED;
     }
-
-    zvp_dexp_blend_inplace(a, aw, ah, b, bw, bh, (zvp_dexp_blend_t)ctx->job_cfg.blend_mode);
-    dexp_free(ctx, b);
-    b = NULL;
 
     uint8_t *exif_out = NULL;
     size_t exif_out_len = 0u;
@@ -2377,6 +2641,33 @@ static int dexp_start_job(zvp_dexp_ctx_t *ctx, int kind, uint64_t now_ms)
 static void dexp_log(zvp_dexp_ctx_t *ctx, const char *msg)
 {
     if (ctx && ctx->ops.log_msg && msg) ctx->ops.log_msg(msg);
+}
+
+static void dexp_log_mem_stage(zvp_dexp_ctx_t *ctx, const char *stage)
+{
+#if !defined(ZVP_HOST_TEST)
+    if (!ctx || !ctx->ops.log_msg || !stage) return;
+    FILE *fp = fopen("/proc/meminfo", "r");
+    if (!fp) return;
+    unsigned long mem_free = 0ul, cached = 0ul;
+    char line[128];
+    int got = 0;
+    while (got < 2 && fgets(line, sizeof(line), fp)) {
+        if (sscanf(line, "MemFree: %lu kB", &mem_free) == 1) {
+            got++;
+        } else if (sscanf(line, "Cached: %lu kB", &cached) == 1) {
+            got++;
+        }
+    }
+    fclose(fp);
+    char logb[128];
+    snprintf(logb, sizeof(logb), "[dexp] mem(%s) free=%lukB cached=%lukB",
+             stage, mem_free, cached);
+    dexp_log(ctx, logb);
+#else
+    (void)ctx;
+    (void)stage;
+#endif
 }
 
 static void dexp_set_status(zvp_dexp_ctx_t *ctx, const char *msg)
@@ -2569,6 +2860,7 @@ int zvp_dexp_arm(zvp_dexp_ctx_t *ctx, uint64_t now_ms)
              (unsigned)ctx->cfg.blend_mode, (unsigned)ctx->cfg.ghost_alpha,
              (unsigned)ctx->cfg.quality, (unsigned)ctx->base_write_seq);
     dexp_log(ctx, logb);
+    dexp_log_mem_stage(ctx, "arm");
     return 0;
 }
 
@@ -2683,6 +2975,7 @@ bool zvp_dexp_tick(zvp_dexp_ctx_t *ctx, uint64_t now_ms)
                 dexp_reset_capture(ctx);
                 dexp_set_status(ctx, "armed 2/2");
                 dexp_log(ctx, "[dexp] ghost ready -> ARMED_2");
+                dexp_log_mem_stage(ctx, "ghost_ready");
             } else {
                 ctx->last_err = (rc == -ENOMEM) ? ZVP_DEXP_ERR_ALLOC_FAILED : ZVP_DEXP_ERR_DECODE_FAILED;
                 dexp_release_ghost(ctx);
@@ -2720,6 +3013,7 @@ bool zvp_dexp_tick(zvp_dexp_ctx_t *ctx, uint64_t now_ms)
                 char logb[ZVP_DEXP_PATH_MAX + 32u];
                 snprintf(logb, sizeof(logb), "[dexp] shot2 captured: %s", path);
                 dexp_log(ctx, logb);
+                dexp_log_mem_stage(ctx, "blend_start");
             }
         } else if (timeout) {
             ctx->last_err = ZVP_DEXP_ERR_NO_JPG_SECOND;
@@ -2759,6 +3053,7 @@ bool zvp_dexp_tick(zvp_dexp_ctx_t *ctx, uint64_t now_ms)
                 snprintf(logb, sizeof(logb), "[dexp] blended -> %s (%ums)",
                          out_path, (unsigned)ctx->last_blend_ms);
                 dexp_log(ctx, logb);
+                dexp_log_mem_stage(ctx, "blend_done");
             } else {
                 ctx->last_err = (rc == -ENOMEM) ? ZVP_DEXP_ERR_ALLOC_FAILED : ZVP_DEXP_ERR_WRITE_FAILED;
                 dexp_set_toast(ctx, now_ms, "双重曝光合成失败");

@@ -21,7 +21,7 @@
 
 #define ZVP_PB_FOCUS_PATH_MAX        192
 #define ZVP_PB_FOCUS_REOPEN_MIN_MS   250u
-#define ZVP_PB_FOCUS_REMOVE_QUIET_MS 300u
+#define ZVP_PB_FOCUS_REMOVE_QUIET_MS 1200u
 
 /* 无 0x2037 FocusFrameSize 时的默认对焦框尺寸（横拍）。
  * 竖拍（Orientation 5..8）会交换成 DEF_FRAME_H x DEF_FRAME_W。 */

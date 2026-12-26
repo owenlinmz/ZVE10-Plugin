@@ -32,6 +32,7 @@ extern "C" {
 #define ZVP_DEXP_GHOST_H                480u
 #define ZVP_DEXP_GHOST_PIXELS           (ZVP_DEXP_GHOST_W * ZVP_DEXP_GHOST_H)
 #define ZVP_DEXP_GHOST_BYTES            (ZVP_DEXP_GHOST_PIXELS * 4u)
+#define ZVP_DEXP_GHOST_RGB565_BYTES     (ZVP_DEXP_GHOST_PIXELS * 2u)
 
 #define ZVP_DEXP_QUIET_MS               150u
 #define ZVP_DEXP_CAPTURE_TIMEOUT_MS     3000u
@@ -146,6 +147,9 @@ typedef struct zvp_dexp_platform_ops {
     bool (*is_pose_active)(void);
     void *(*alloc)(size_t size);
     void  (*free)(void *ptr);
+    /* 可选：单句柄顺序扫描 JPEG 内嵌 FFD8FF 候选偏移，降低 Fsys_Open 次数 */
+    int  (*scan_jpeg_offsets)(const char *path, size_t start_off,
+                              uint64_t *out_offsets, int max_offsets, int *out_count);
     /* 可选：释放鬼影缓冲前立即解绑 LVGL 图像源并隐藏控件，避免 UAF（仅 UI 线程调用） */
     void  (*before_ghost_free)(void);
     void  (*log_msg)(const char *msg);
@@ -170,14 +174,18 @@ typedef struct zvp_dexp_ctx {
     char toast_msg[128];
     uint64_t toast_until_ms;
 
-    /* 鬼影缓冲（仅 ARMED_2 / 提取阶段持有，合成/退出即释放） */
-    uint32_t *ghost_buf;
+    /* 鬼影缓冲（RGB565 紧凑尺寸，配合 LVGL image_opa 控制透明度，较 ARGB8888 省一半内存） */
+    uint16_t *ghost_buf;
     bool ghost_ready;
     uint8_t ghost_alpha_byte;
     uint32_t ghost_generation;
     uint8_t ghost_orientation;
     uint16_t ghost_src_w;
     uint16_t ghost_src_h;
+    uint16_t ghost_w;
+    uint16_t ghost_h;
+    int16_t  ghost_x;
+    int16_t  ghost_y;
 
     /* 拍摄路径捕获窗口 */
     uint32_t base_write_seq;
@@ -259,6 +267,12 @@ void zvp_dexp_blend_inplace(uint8_t *a, int aw, int ah,
 int zvp_dexp_build_ghost_argb(const uint8_t *rgb, int w, int h,
                               int orientation, uint8_t alpha,
                               uint32_t *out_argb, int gw, int gh);
+/* 将 RGB888 图像按 EXIF Orientation 摆正并等比缩放到紧凑 dw x dh RGB565 缓冲（零黑边） */
+int zvp_dexp_build_ghost_rgb565(const uint8_t *rgb, int w, int h,
+                                int orientation, int max_w, int max_h,
+                                uint16_t *out_rgb565,
+                                int *out_dw, int *out_dh,
+                                int *out_ox, int *out_oy);
 /* 解析内存中的完整 JPEG：主图尺寸/APP1/EXIF Orientation/MPF 或内嵌 SOI 预览 */
 int zvp_dexp_parse_jpeg_meta(const uint8_t *jpg, size_t len, zvp_dexp_jpeg_meta_t *out);
 /* 在内存 JPEG 中提取内嵌预览（MPF 优先，其次最大有效内嵌 SOI/EOI） */
